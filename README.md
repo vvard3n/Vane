@@ -177,8 +177,6 @@ Vane stores profiles, rules, and UI preferences in a single JSON file with `0600
 - **Linux**: `${XDG_CONFIG_HOME:-~/.config}/Vane/config.json`
 - **Windows**: `%AppData%\Vane\config.json`
 
-> **Upgrading from IKEv2Bridge:** On startup, if `Vane/config.json` does not exist yet and a legacy `IKEv2Bridge/config.json` is found, Vane automatically copies it to the new location with `0600` permissions while leaving the original file intact as a backup.
-
 ## Architecture & Development
 
 - **Tunnel & proxy core**: `internal/tunnel` (multi-session manager), `internal/tunnel/{ikev2,anyconnect}` (protocol drivers), `internal/{proxy,rules,netif,config,api}`.

@@ -175,8 +175,6 @@ Vane 将连接配置、分流规则与界面偏好保存在单个原子写入、
 - **Linux**：`${XDG_CONFIG_HOME:-~/.config}/Vane/config.json`
 - **Windows**：`%AppData%\Vane\config.json`
 
-> **从旧版 IKEv2Bridge 迁移**：启动时如果不存在 `Vane/config.json` 但检测到旧版 `IKEv2Bridge/config.json`，Vane 会自动以 `0600` 权限复制到新路径，并保留旧文件作为备份。
-
 ## 架构与开发
 
 - **隧道与代理核心**：`internal/tunnel`（多会话管理器）、`internal/tunnel/{ikev2,anyconnect}`（协议驱动）、`internal/{proxy,rules,netif,config,api}`。
