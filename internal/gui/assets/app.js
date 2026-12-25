@@ -2357,7 +2357,7 @@ function renderPanel(force = false) {
     if (await copyText(state.proxySnippet)) showToast('已复制代理配置片段', 'ok');
   });
   root.querySelector('#panelOpenMain')?.addEventListener('click', () => api('POST', '/api/ui/open-main', { view: '' }));
-  root.querySelector('#panelQuit')?.addEventListener('click', () => api('POST', '/api/ui/quit'));
+  root.querySelector('#panelQuit')?.addEventListener('click', () => api('POST', '/api/ui/quit', { force: true }));
 
   bindSegs(root, { 'panel-mode': (v) => setRoutingMode(v) });
   fitPanelSoon();

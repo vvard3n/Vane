@@ -547,7 +547,7 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 	trayMenu.AddSeparator()
 	h.menuQuit = trayMenu.Add(quitLbl)
 	h.menuQuit.OnClick(func(*application.Context) {
-		h.Quit()
+		h.QuitImmediate()
 	})
 
 	initBadge := routingModeBadge(cfg.RoutingMode)
