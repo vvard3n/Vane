@@ -1,0 +1,542 @@
+package tunnel
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"vane/internal/config"
+	"vane/internal/sysproxy"
+)
+
+type stubDriver struct {
+	proto  string
+	name   string
+	dialFn func(ctx context.Context, opts DialOptions) (Client, error)
+}
+
+func (d *stubDriver) Protocol() string    { return d.proto }
+func (d *stubDriver) DisplayName() string { return d.name }
+func (d *stubDriver) Dial(ctx context.Context, opts DialOptions) (Client, error) {
+	return d.dialFn(ctx, opts)
+}
+
+type stubClient struct {
+	info   Info
+	closed atomic.Bool
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+func (c *stubClient) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return c.dialFn(ctx, network, addr)
+}
+
+func (c *stubClient) Resolver(string) *net.Resolver { return net.DefaultResolver }
+func (c *stubClient) Info() Info                    { return c.info }
+func (c *stubClient) Close() error                  { c.closed.Store(true); return nil }
+
+type stubSysProxyBackend struct {
+	applyCount   atomic.Int32
+	updateCount  atomic.Int32
+	restoreCount atomic.Int32
+}
+
+func (b *stubSysProxyBackend) Apply(sysproxy.Target) (sysproxy.Snapshot, error) {
+	b.applyCount.Add(1)
+	return sysproxy.Snapshot{
+		Services: []sysproxy.ServiceSnapshot{{Service: "Wi-Fi"}},
+	}, nil
+}
+
+func (b *stubSysProxyBackend) Update([]string, sysproxy.Target) error {
+	b.updateCount.Add(1)
+	return nil
+}
+
+func (b *stubSysProxyBackend) Restore(sysproxy.Snapshot) error {
+	b.restoreCount.Add(1)
+	return nil
+}
+
+func newStubClient(proto string) *stubClient {
+	return &stubClient{
+		info: Info{
+			Protocol:    proto,
+			LocalIP:     netip.MustParseAddr("10.99.0.10"),
+			DNS:         []netip.Addr{netip.MustParseAddr("10.99.0.1")},
+			Subnets:     []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")},
+			DNSDomains:  []string{"corp.internal"},
+			CipherSuite: "TLS 1.3 · TLS_AES_128_GCM_SHA256",
+		},
+		dialFn: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				defer func() { _ = c2.Close() }()
+				_, _ = io.Copy(c2, c2)
+			}()
+			return c1, nil
+		},
+	}
+}
+
+func TestManagerMultiProtocolDispatchAndLifecycle(t *testing.T) {
+	var dialedProto atomic.Value
+	fakeClient := newStubClient(config.ProtocolAnyConnect)
+
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Profiles = []config.VPNProfile{
+		{
+			ID:       "ac-1",
+			Name:     "AnyConnect Test",
+			Protocol: config.ProtocolAnyConnect,
+			Server:   "vpn.test.local:443",
+			Cookie:   "session-cookie-123",
+		},
+	}
+	cfg.ActiveProfileID = "ac-1"
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+	spMock := &stubSysProxyBackend{}
+	mgr.sysProxy = sysproxy.NewController(spMock, nil)
+
+	mgr.driverLookup = func(protocol string) (Driver, bool) {
+		if protocol == config.ProtocolAnyConnect {
+			return &stubDriver{
+				proto: config.ProtocolAnyConnect,
+				name:  "AnyConnect",
+				dialFn: func(ctx context.Context, opts DialOptions) (Client, error) {
+					dialedProto.Store(opts.Profile.Protocol)
+					if opts.DialTCP == nil || opts.DialPacket == nil {
+						t.Errorf("expected both DialTCP and DialPacket to be provided")
+					}
+					return fakeClient, nil
+				},
+			}, true
+		}
+		return nil, false
+	}
+
+	if err := mgr.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Status().State == StateConnected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	st := mgr.Status()
+	if st.State != StateConnected {
+		t.Fatalf("expected connected state, got %q (err=%q)", st.State, st.LastError)
+	}
+	if st.ActiveProtocol != config.ProtocolAnyConnect {
+		t.Fatalf("expected active protocol %q, got %q", config.ProtocolAnyConnect, st.ActiveProtocol)
+	}
+	if st.LocalIP != "10.99.0.10" || st.CipherSuite != "TLS 1.3 · TLS_AES_128_GCM_SHA256" || st.ESPSuite != st.CipherSuite {
+		t.Fatalf("unexpected status snapshot: %+v", st)
+	}
+	if dialedProto.Load() != config.ProtocolAnyConnect {
+		t.Fatalf("unexpected dialed protocol: %v", dialedProto.Load())
+	}
+
+	// DialVPN with literal IP delegates to active Client.
+	conn, err := mgr.DialVPN(context.Background(), "ac-1", "10.99.0.2", "80")
+	if err != nil {
+		t.Fatalf("DialVPN: %v", err)
+	}
+	msg := "ping"
+	if _, err := conn.Write([]byte(msg)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	buf := make([]byte, len(msg))
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	_ = conn.Close()
+	if string(buf) != msg {
+		t.Fatalf("unexpected echo: %q", string(buf))
+	}
+
+	// Disconnect closes the client cleanly.
+	mgr.Disconnect()
+	if !fakeClient.closed.Load() {
+		t.Fatalf("expected fakeClient.Close() to be called on Disconnect")
+	}
+	if mgr.Status().State != StateDisconnected {
+		t.Fatalf("expected disconnected state, got %q", mgr.Status().State)
+	}
+}
+
+func TestManagerCancelInFlightDial(t *testing.T) {
+	started := make(chan struct{})
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Profiles = []config.VPNProfile{
+		{
+			ID:       "slow-1",
+			Name:     "Slow",
+			Protocol: config.ProtocolAnyConnect,
+			Server:   "vpn.slow.local",
+			Cookie:   "tok",
+		},
+	}
+	cfg.ActiveProfileID = "slow-1"
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+	spMock := &stubSysProxyBackend{}
+	mgr.sysProxy = sysproxy.NewController(spMock, nil)
+
+	mgr.driverLookup = func(protocol string) (Driver, bool) {
+		return &stubDriver{
+			proto: protocol,
+			name:  "SlowProto",
+			dialFn: func(ctx context.Context, opts DialOptions) (Client, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}, true
+	}
+
+	if err := mgr.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	<-started
+	mgr.Disconnect()
+
+	time.Sleep(30 * time.Millisecond)
+	st := mgr.Status()
+	if st.State != StateDisconnected || st.LastError != "" {
+		t.Fatalf("expected clean disconnected state after cancel, got state=%q err=%q", st.State, st.LastError)
+	}
+}
+
+func TestManagerRoutingAndSystemProxyTakeover(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeVPNOnly
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-SUFFIX", Value: "corp.internal", Enabled: true},
+	}
+	cfg.Profiles = []config.VPNProfile{
+		{
+			ID:       "p-1",
+			Name:     "Test",
+			Protocol: config.ProtocolAnyConnect,
+			Server:   "vpn.test.local:443",
+			Cookie:   "tok",
+		},
+	}
+	cfg.ActiveProfileID = "p-1"
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	spMock := &stubSysProxyBackend{}
+	mgr.sysProxy = sysproxy.NewController(spMock, nil)
+	mgr.driverLookup = func(protocol string) (Driver, bool) {
+		return &stubDriver{
+			proto: protocol,
+			name:  "Stub",
+			dialFn: func(ctx context.Context, opts DialOptions) (Client, error) {
+				return newStubClient(protocol), nil
+			},
+		}, true
+	}
+
+	// 1. vpn_only routing: everything goes VPN, system proxy is never touched.
+	dec := mgr.Decide("public.example.com")
+	if !dec.UseVPN || dec.Reason != "mode:vpn_only" {
+		t.Fatalf("unexpected vpn_only decision: %+v", dec)
+	}
+	if err := mgr.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && mgr.Status().State != StateConnected {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := mgr.Status(); st.State != StateConnected || st.SystemProxyActive {
+		t.Fatalf("expected connected with SystemProxyActive=false in vpn_only, got %+v", st)
+	}
+	if spMock.applyCount.Load() != 0 {
+		t.Fatalf("expected 0 sysproxy applies in vpn_only, got %d", spMock.applyCount.Load())
+	}
+
+	// 2. Switch to split_rules while connected -> system proxy enabled immediately, rules respected.
+	c := mgr.Config()
+	c.RoutingMode = config.RoutingModeSplitRules
+	if err := mgr.UpdateConfig(c); err != nil {
+		t.Fatalf("UpdateConfig(split_rules): %v", err)
+	}
+	if st := mgr.Status(); !st.SystemProxyActive {
+		t.Fatalf("expected SystemProxyActive=true in split_rules while connected")
+	}
+	if dec := mgr.Decide("api.corp.internal"); !dec.UseVPN {
+		t.Fatalf("expected corp.internal routed via VPN, got %+v", dec)
+	}
+	if dec := mgr.Decide("public.example.com"); dec.UseVPN {
+		t.Fatalf("expected public.example.com routed direct, got %+v", dec)
+	}
+
+	// 3. Switch to global while connected -> system proxy stays active, all traffic goes VPN.
+	c = mgr.Config()
+	c.RoutingMode = config.RoutingModeGlobal
+	if err := mgr.UpdateConfig(c); err != nil {
+		t.Fatalf("UpdateConfig(global): %v", err)
+	}
+	if dec := mgr.Decide("public.example.com"); !dec.UseVPN || dec.Reason != "mode:global" {
+		t.Fatalf("expected public.example.com routed via VPN in global mode, got %+v", dec)
+	}
+	if spMock.applyCount.Load() != 1 || spMock.restoreCount.Load() != 0 {
+		t.Fatalf("expected 1 apply and 0 restores across split->global, got apply=%d restore=%d",
+			spMock.applyCount.Load(), spMock.restoreCount.Load())
+	}
+
+	// 4. Switch back to vpn_only -> system proxy restored immediately.
+	c = mgr.Config()
+	c.RoutingMode = config.RoutingModeVPNOnly
+	if err := mgr.UpdateConfig(c); err != nil {
+		t.Fatalf("UpdateConfig(vpn_only): %v", err)
+	}
+	if st := mgr.Status(); st.SystemProxyActive {
+		t.Fatalf("expected SystemProxyActive=false after returning to vpn_only")
+	}
+	if spMock.restoreCount.Load() != 1 {
+		t.Fatalf("expected 1 restore call, got %d", spMock.restoreCount.Load())
+	}
+
+	// 5. Disconnect restores system proxy when active in global mode.
+	c = mgr.Config()
+	c.RoutingMode = config.RoutingModeGlobal
+	if err := mgr.UpdateConfig(c); err != nil {
+		t.Fatalf("UpdateConfig(global 2): %v", err)
+	}
+	if st := mgr.Status(); !st.SystemProxyActive {
+		t.Fatalf("expected SystemProxyActive=true before Disconnect")
+	}
+	mgr.Disconnect()
+	if st := mgr.Status(); st.SystemProxyActive {
+		t.Fatalf("expected SystemProxyActive=false after Disconnect")
+	}
+	if spMock.restoreCount.Load() != 2 {
+		t.Fatalf("expected 2 restores total after Disconnect, got %d", spMock.restoreCount.Load())
+	}
+}
+
+func newTaggedStubClient(proto, ip, tag string) *stubClient {
+	return &stubClient{
+		info: Info{
+			Protocol:    proto,
+			LocalIP:     netip.MustParseAddr(ip),
+			DNS:         []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			CipherSuite: "stub-" + tag,
+		},
+		dialFn: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				defer func() { _ = c2.Close() }()
+				_, _ = io.WriteString(c2, tag)
+			}()
+			return c1, nil
+		},
+	}
+}
+
+func TestManagerMultiSessionRouting(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeSplitRules
+	cfg.Profiles = []config.VPNProfile{
+		{
+			ID:       "prof-a",
+			Name:     "Corp-A",
+			Protocol: config.ProtocolIKEv2,
+			Server:   "a.example.com",
+			AuthMode: config.AuthModeEAP,
+			Username: "alice",
+			Password: "pw",
+		},
+		{
+			ID:       "prof-b",
+			Name:     "Corp-B",
+			Protocol: config.ProtocolAnyConnect,
+			Server:   "b.example.com:443",
+			Cookie:   "tok-b",
+		},
+	}
+	cfg.ActiveProfileID = "prof-a"
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-SUFFIX", Value: "a.internal", Policy: "prof-a", Enabled: true},
+		{Type: "DOMAIN-SUFFIX", Value: "b.internal", Policy: "prof-b", Enabled: true},
+	}
+
+	mgr, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	spMock := &stubSysProxyBackend{}
+	mgr.sysProxy = sysproxy.NewController(spMock, nil)
+
+	clientA := newTaggedStubClient(config.ProtocolIKEv2, "10.1.0.2", "A")
+	clientB := newTaggedStubClient(config.ProtocolAnyConnect, "10.2.0.2", "B")
+	mgr.driverLookup = func(protocol string) (Driver, bool) {
+		return &stubDriver{
+			proto: protocol,
+			name:  protocol,
+			dialFn: func(ctx context.Context, opts DialOptions) (Client, error) {
+				if opts.Profile.ID == "prof-a" {
+					return clientA, nil
+				}
+				return clientB, nil
+			},
+		}, true
+	}
+
+	// Connect both profiles concurrently.
+	if err := mgr.ConnectProfile("prof-a", false); err != nil {
+		t.Fatalf("ConnectProfile A: %v", err)
+	}
+	if err := mgr.ConnectProfile("prof-b", false); err != nil {
+		t.Fatalf("ConnectProfile B: %v", err)
+	}
+
+	waitConnected := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, cs := range mgr.Status().Connections {
+				if cs.ProfileID == id && cs.State == StateConnected {
+					return
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for profile %s connected: %+v", id, mgr.Status().Connections)
+	}
+	waitConnected("prof-a")
+	waitConnected("prof-b")
+
+	st := mgr.Status()
+	if len(st.Connections) != 2 || st.Connections[0].LocalIP != "10.1.0.2" || st.Connections[1].LocalIP != "10.2.0.2" {
+		t.Fatalf("unexpected Connections status: %+v", st.Connections)
+	}
+
+	// Routing decisions target distinct profiles.
+	decA := mgr.Decide("api.a.internal")
+	if !decA.UseVPN || decA.ProfileID != "prof-a" || decA.Via != "Corp-A" {
+		t.Fatalf("unexpected decA: %+v", decA)
+	}
+	decB := mgr.Decide("api.b.internal")
+	if !decB.UseVPN || decB.ProfileID != "prof-b" || decB.Via != "Corp-B" {
+		t.Fatalf("unexpected decB: %+v", decB)
+	}
+	if decDir := mgr.Decide("public.example.com"); decDir.UseVPN {
+		t.Fatalf("expected direct for unmatched host in split_rules, got %+v", decDir)
+	}
+
+	// vpn_only mode still matches rules first, falls back to default for unmatched.
+	c := mgr.Config()
+	c.RoutingMode = config.RoutingModeVPNOnly
+	if err := mgr.UpdateConfig(c); err != nil {
+		t.Fatalf("UpdateConfig(vpn_only): %v", err)
+	}
+	if dec := mgr.Decide("api.b.internal"); !dec.UseVPN || dec.ProfileID != "prof-b" {
+		t.Fatalf("expected vpn_only to honor rule to prof-b, got %+v", dec)
+	}
+	if dec := mgr.Decide("public.example.com"); !dec.UseVPN || dec.ProfileID != "prof-a" || dec.Reason != "mode:vpn_only" {
+		t.Fatalf("expected vpn_only unmatched to hit default prof-a, got %+v", dec)
+	}
+
+	// DialVPN routes to the exact client.
+	readTag := func(profileID string) string {
+		t.Helper()
+		conn, err := mgr.DialVPN(context.Background(), profileID, "10.0.0.5", "80")
+		if err != nil {
+			t.Fatalf("DialVPN(%s): %v", profileID, err)
+		}
+		defer conn.Close()
+		b, err := io.ReadAll(conn)
+		if err != nil {
+			t.Fatalf("ReadAll(%s): %v", profileID, err)
+		}
+		return string(b)
+	}
+	if got := readTag("prof-a"); got != "A" {
+		t.Fatalf("expected tag A, got %q", got)
+	}
+	if got := readTag("prof-b"); got != "B" {
+		t.Fatalf("expected tag B, got %q", got)
+	}
+
+	// Disconnect A: A closes, B stays live, default migrates to B, A.Enabled persisted false.
+	if err := mgr.DisconnectProfile("prof-a"); err != nil {
+		t.Fatalf("DisconnectProfile A: %v", err)
+	}
+	if !clientA.closed.Load() {
+		t.Fatalf("expected clientA to be closed")
+	}
+	if clientB.closed.Load() {
+		t.Fatalf("expected clientB to stay open")
+	}
+	st = mgr.Status()
+	if st.ActiveProfileID != "prof-b" {
+		t.Fatalf("expected default migrated to prof-b, got %q", st.ActiveProfileID)
+	}
+	if st.State != StateConnected {
+		t.Fatalf("expected aggregate state still connected, got %q", st.State)
+	}
+
+	// Fail-closed: dialing disconnected prof-a returns an error instead of falling back.
+	if _, err := mgr.DialVPN(context.Background(), "prof-a", "10.0.0.5", "80"); err == nil {
+		t.Fatalf("expected error when dialing disconnected prof-a")
+	}
+
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load config: %v", err)
+	}
+	if loaded.Profiles[0].Enabled || !loaded.Profiles[1].Enabled {
+		t.Fatalf("unexpected persisted Enabled flags: A=%v B=%v", loaded.Profiles[0].Enabled, loaded.Profiles[1].Enabled)
+	}
+
+	// Global Disconnect closes B without clearing Enabled, then Connect restores only B.
+	mgr.Disconnect()
+	if !clientB.closed.Load() {
+		t.Fatalf("expected clientB closed after global Disconnect")
+	}
+	clientA.closed.Store(false)
+	clientB.closed.Store(false)
+	if err := mgr.Connect(); err != nil {
+		t.Fatalf("global Connect: %v", err)
+	}
+	waitConnected("prof-b")
+	for _, cs := range mgr.Status().Connections {
+		if cs.ProfileID == "prof-a" && cs.State != StateDisconnected {
+			t.Fatalf("expected prof-a to remain disconnected on global Connect, got %q", cs.State)
+		}
+	}
+}

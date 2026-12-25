@@ -1,0 +1,273 @@
+// Lightweight i18n helper for Vane.
+// Chinese strings are the default source keys; English overrides live in EN_DICT.
+
+const EN_DICT = {
+  // Navigation & shell
+  '观测': 'Observe',
+  '活动': 'Activity',
+  '隧道与分流': 'Tunnel & Routing',
+  '连接': 'Connections',
+  '规则': 'Rules',
+  '集成与诊断': 'Integration',
+  '代理配置': 'Proxy Config',
+  '日志': 'Logs',
+  '设置': 'Settings',
+  '常规': 'General',
+  '关于': 'About',
+  '代理': 'Proxy',
+  '查找设置': 'Find a setting',
+  '收起或展开侧边栏': 'Toggle sidebar',
+  '展开侧边栏': 'Show sidebar',
+  '刷新状态与网卡': 'Refresh status and interfaces',
+  '窗口置顶': 'Always on top',
+  '隐藏窗口': 'Hide window',
+  '最小化': 'Minimize',
+  '最大化': 'Maximize',
+  '隐藏到托盘': 'Hide to tray',
+  '查看活动与本地代理状态': 'View activity and local proxy status',
+
+  // Common buttons & states
+  '关闭': 'Off',
+  '开启': 'On',
+  '跟随系统': 'System',
+  '浅色': 'Light',
+  '深色': 'Dark',
+  '自动': 'Auto',
+  '应用': 'Apply',
+  '确定': 'OK',
+  '保存': 'Save',
+  '取消': 'Cancel',
+  '打开': 'Open',
+  '查看': 'View',
+  '复制': 'Copy',
+  '清空': 'Clear',
+  '刷新': 'Refresh',
+  '重置': 'Reset',
+  '退出': 'Quit',
+  '已连接': 'Connected',
+  '正在握手...': 'Connecting...',
+  '连接失败': 'Failed',
+  '未连接': 'Disconnected',
+  '未配置': 'Not configured',
+  '未配置服务器': 'No server configured',
+  '未获取': 'Unavailable',
+  '连接中...': 'Connecting...',
+  '断开': 'Disconnect',
+  '断开连接': 'Disconnect',
+  '立即连接': 'Connect',
+  '改密码': 'Password',
+  '编辑': 'Edit',
+  '删除': 'Delete',
+  '启用': 'Enable',
+
+  // Settings › General
+  '外观': 'Appearance',
+  '增加对比度': 'Increase contrast',
+  '强调色': 'Accent color',
+  '减弱动态效果': 'Reduce motion',
+  '文字大小': 'Text size',
+  '界面字体': 'Interface font',
+  '系统默认': 'System default',
+  '搜索字体…': 'Search fonts…',
+  '选择样式': 'Style',
+  '无匹配字体': 'No matching fonts',
+  '当前环境不支持枚举系统字体': 'System font listing is unavailable in this environment',
+  '语言': 'Language',
+  '简体中文': '简体中文',
+  '点击托盘图标': 'Click the tray icon to',
+  '打开快捷面板': 'Open panel',
+  '打开主窗口': 'Open window',
+  '菜单栏实时网速': 'Menu bar live speed',
+  '在菜单栏图标右侧显示双行上传/下载速率；图标角标始终显示当前模式（E / R / G）。': 'Show dual-line up/down rates next to the menu bar icon; the badge always shows the active mode (E / R / G).',
+  '仅连接时': 'When connected',
+  '始终': 'Always',
+  '开机自启': 'Launch at login',
+  '登录系统后自动在托盘/菜单栏静默启动 Vane，不弹出主窗口。': 'Start Vane silently in the tray/menu bar when you log in.',
+  '已在系统登录项中被禁用，需前往系统设置允许后台运行。': 'Disabled in System Settings › Login Items. Allow background items to enable it.',
+  '前往系统设置': 'Open Login Items',
+  '退出前询问': 'Confirm before quitting',
+  '退出应用前弹出确认提示，防止误触中断活动隧道。': 'Ask before quitting to avoid accidentally dropping active tunnels.',
+  '显示程序坞': 'Show in Dock',
+  '隐藏': 'Never',
+  '跟随窗口': 'When open',
+  '显示': 'Always',
+  '轻量模式': 'Lightweight mode',
+  '关闭窗口约 1 分钟后释放 WebView 内存（约 100 MB）；隧道与本地代理持续在线，再次打开时重新加载页面。': 'Release hidden WebView memory (~100 MB) after ~1 min idle; the tunnel and proxy keep running.',
+  '本地混合代理': 'Local mixed proxy',
+  '所有连接配置共享同一 SOCKS5 / HTTP 监听端口，切换 VPN 时无需改上游代理配置。': 'All profiles share one SOCKS5/HTTP port so switching VPNs never breaks upstream proxies.',
+  '高级': 'Advanced',
+  '打开 Vane 时显示窗口': 'Show window when Vane opens',
+  '关闭后正常打开 Vane 时仅驻留托盘/菜单栏，需要时点击图标打开。': 'When off, launching Vane stays in the tray/menu bar until you click its icon.',
+  '详细调试日志': 'Verbose debug logging',
+  '记录完整 VPN 协商报文与服务端属性，便于排障。': 'Record detailed VPN handshake messages and server attributes for troubleshooting.',
+  '未找到匹配的设置': 'No matching settings',
+  '设置开机自启失败：{err}': 'Failed to update launch at login: {err}',
+
+  // Settings › About
+  '版本': 'Version',
+  '检查': 'Check',
+  '检查中...': 'Checking...',
+  '仅重启': 'Relaunch',
+  '前往下载': 'Download',
+  '已是最新': 'Up to date',
+  '发现新版本 {v}': 'Update available: {v}',
+  '暂无已发布的 Release': 'No published release yet',
+  '检查更新失败：{err}': 'Update check failed: {err}',
+  '配置目录': 'Config folder',
+  '已记录 {n} 条': '{n} entries logged',
+  '内存占用': 'Memory usage',
+  '本地代理地址': 'Proxy address',
+  '项目主页': 'Website',
+  '开源许可': 'Open-source licenses',
+  '反馈问题': 'Report an issue',
+  '退出 Vane': 'Quit Vane',
+  '关闭当前应用并停止本地混合代理，同时还原已接管的系统代理。': 'Quit the app, stop the local proxy, and restore any system proxy settings.',
+  '已复制配置目录路径': 'Copied config folder path',
+  '已复制代理地址': 'Copied proxy address',
+  '已复制全部日志': 'Copied all logs',
+  '已刷新内存占用': 'Memory usage refreshed',
+  '正在重启 Vane...': 'Relaunching Vane...',
+  '重启失败：{err}': 'Relaunch failed: {err}',
+  'Vane 开源许可说明': 'Open-Source Licenses',
+  '本软件使用 MIT 许可证发布，以下为主要第三方组件：': 'Vane is released under the MIT License and uses these core open-source components:',
+
+  // Activity view
+  '隧道': 'Tunnel',
+  '本地代理': 'Local proxy',
+  '隧道 IP': 'Tunnel IP',
+  '出口网卡': 'Outbound NIC',
+  '系统代理': 'System proxy',
+  '代理异常': 'Proxy error',
+  '外部分流': 'External',
+  '内置规则': 'Rules',
+  '全局': 'Global',
+  '活动连接': 'Active conns',
+  '总计流量': 'Total traffic',
+  'VPN 请求': 'VPN conns',
+  '持续运行': 'Uptime',
+  '隧道保持在线': 'Tunnel is online',
+  '等待建立连接': 'Waiting to connect',
+  '上传速率': 'Upload rate',
+  '下载速率': 'Download rate',
+  '28s 前': '28s ago',
+  '现在': 'Now',
+  '峰值 {v}': 'Peak {v}',
+  '流量明细': 'Traffic details',
+  '域名排行': 'Top domains',
+  '最近请求': 'Recent requests',
+  '暂无代理流量': 'No proxy traffic yet',
+  '连接隧道并通过本地代理访问内网后，这里会实时统计各域名流量。': 'Domain statistics appear here after traffic flows through the local proxy.',
+  '暂无请求记录': 'No requests yet',
+  '复制本地代理地址': 'Copy local proxy address',
+
+  // Connections view
+  '管理多个 VPN 连接配置（IKEv2 / Cisco AnyConnect），支持一键切换与单配置密码更新。': 'Manage multiple VPN profiles (IKEv2 / Cisco AnyConnect) with one-click switching and quick password updates.',
+  '新建配置': 'New profile',
+  '暂无连接配置': 'No connection profiles',
+  '点击右上角「新建配置」添加你的第一个 VPN 连接。': 'Click New profile to add your first VPN connection.',
+  '当前启用': 'Active',
+  '设为启用': 'Activate',
+  '快速更新此配置密码': 'Quick update password',
+  '编辑配置': 'Edit profile',
+  '复制配置': 'Duplicate profile',
+  '删除配置': 'Delete profile',
+  '至少保留一个配置': 'Keep at least one profile',
+
+  // Rules view
+  '规则按从上至下顺序匹配，保存后即时热生效，无需重连隧道。': 'Rules match top-to-bottom and apply immediately without reconnecting.',
+  '搜索规则...': 'Search rules...',
+  '分流工作模式': 'Routing mode',
+  '外部代理分流': 'External proxy',
+  '内置规则分流': 'Built-in rules',
+  '全局模式': 'Global',
+  '未命中直连网卡': 'Direct interface',
+  '保存并应用规则': 'Save & apply rules',
+  '系统代理已接管': 'System proxy active',
+  '系统代理异常': 'System proxy error',
+  '服务端下发路由探测': 'Server-pushed routes',
+  '一键导入为规则': 'Import as rules',
+  '添加规则': 'Add rule',
+  '删除选中规则': 'Delete selected rule',
+  '暂无规则，点击左下角「+」新增。': 'No rules yet. Click + below to add one.',
+  '没有匹配的规则。': 'No matching rules.',
+  '类型': 'Type',
+  '值': 'Value',
+  '策略': 'Policy',
+  '注释': 'Comment',
+
+  // Proxy Config view
+  '复制下方本地代理片段到你的上游代理客户端，即可与虚拟网卡（VIF）及企业组网工具无缝共存。': 'Copy this snippet into your upstream proxy client to coexist smoothly with virtual adapters (VIF) and enterprise mesh VPNs.',
+  '刷新配置片段': 'Refresh snippet',
+  '零路由冲突': 'Zero routing conflicts',
+  '自动走隧道内网 DNS': 'In-tunnel DNS resolution',
+  'Wi-Fi 公网 + 以太网 VPN': 'Wi-Fi public + Ethernet VPN',
+  '终端快速验证': 'Quick CLI test',
+  '复制命令': 'Copy command',
+
+  // Logs view
+  '实时查看 VPN 握手、服务端下发属性、内网 DNS 解析与代理转发记录。': 'Inspect live VPN handshakes, server attributes, in-tunnel DNS lookups, and proxy forwarding.',
+  '全部': 'All',
+  '过滤关键字...': 'Filter logs...',
+  '自动滚动': 'Auto-scroll',
+  '暂无日志记录': 'No log entries',
+  '当前未开启「详细调试日志」，可在「设置」中开启以记录 DEBUG 日志。': 'Verbose debug logging is off. Enable it in Settings to capture DEBUG entries.',
+  '没有匹配的日志记录': 'No matching log entries',
+
+  // Tray panel
+  '默认连接': 'Default Connection',
+  '{n} 个连接在线': '{n} connections online',
+  '切换配置': 'Profile',
+  '隧道 DNS': 'Tunnel DNS',
+  '密码状态': 'Password',
+  '分流模式': 'Mode',
+  '外部': 'Ext',
+  '控制台': 'Console',
+  '上传': 'Upload',
+  '下载': 'Download',
+  '已接管': 'Active',
+  '异常': 'Error',
+  '点击复制': 'Click to copy',
+  '快速更新今日密码': 'Quick update password',
+  '粘贴': 'Paste',
+  '仅保存': 'Save',
+  '保存并重连': 'Save & reconnect',
+  '输入或粘贴新密码': 'Enter or paste new password',
+  '配置已保存': 'Saved',
+  '监听地址不能为空': 'Listen address cannot be empty',
+  '已复制 {addr}': 'Copied {addr}',
+  '保存失败：{err}': 'Save failed: {err}',
+  '代理监听已更新为 {addr}': 'Proxy listen address updated to {addr}',
+  '已切换为全局模式（G）': 'Switched to Global mode (G)',
+  '已切换为内置规则分流（R）': 'Switched to Built-in Rules (R)',
+  '已切换为外部代理分流（E）': 'Switched to External Proxy (E)',
+  '未记录更新时间': 'Update time unknown',
+};
+
+let activeLang = 'zh';
+
+export function resolveLang(pref) {
+  if (pref === 'zh') return 'zh';
+  if (pref === 'en') return 'en';
+  const nav = (navigator.language || '').toLowerCase();
+  return nav.startsWith('zh') ? 'zh' : 'en';
+}
+
+export function setLang(pref) {
+  activeLang = resolveLang(pref);
+  document.documentElement.lang = activeLang === 'zh' ? 'zh-CN' : 'en';
+  return activeLang;
+}
+
+export function currentLang() {
+  return activeLang;
+}
+
+export function t(key, vars = null) {
+  let out = activeLang === 'en' ? (EN_DICT[key] ?? key) : key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replaceAll(`{${k}}`, String(v ?? ''));
+    }
+  }
+  return out;
+}

@@ -1,0 +1,551 @@
+package gui
+
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"vane/internal/api"
+	"vane/internal/autostart"
+	"vane/internal/config"
+	"vane/internal/fonts"
+	"vane/internal/sysinfo"
+	"vane/internal/tunnel"
+)
+
+const (
+	vaneRepoURL     = "https://github.com/vvard3n/Vane"
+	vaneIssuesURL   = "https://github.com/vvard3n/Vane/issues"
+	vaneReleasesURL = "https://github.com/vvard3n/Vane/releases"
+)
+
+var (
+	releaseCheckURL = "https://api.github.com/repos/vvard3n/Vane/releases/latest"
+	updateHTTP      = &http.Client{Timeout: 8 * time.Second}
+)
+
+//go:embed all:assets
+var embeddedAssets embed.FS
+
+// Host abstracts desktop shell capabilities so the same HTTP handler serves
+// the Wails v3 desktop windows, the tray quick panel, and headless `web` mode.
+type Host interface {
+	Mode() string
+	ShowMain(view string)
+	HidePanel()
+	FitPanel(height int)
+	Copy(text string) bool
+	Paste() (string, bool)
+	PickCertFile() (string, error)
+	AlwaysOnTop() bool
+	SetAlwaysOnTop(on bool) bool
+	SyncPrefs(cfg config.Config)
+	WindowAction(action string)
+	Quit()
+	QuitImmediate()
+	Restart()
+	OpenConfigDir() error
+	OpenURL(target string) error
+}
+
+// NewHandler combines the embedded HTML/CSS/JS frontend, desktop host UI endpoints,
+// and the core Vane JSON API on a single http.Handler.
+func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
+	apiSrv := api.NewServer(mgr, "")
+	sub, err := fs.Sub(embeddedAssets, "assets")
+	if err != nil {
+		panic("embedded assets missing: " + err.Error())
+	}
+	fileSrv := http.FileServer(http.FS(sub))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/ui/meta", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"version": version,
+			"os":      runtime.GOOS,
+			"mode":    host.Mode(),
+			"on_top":  host.AlwaysOnTop(),
+		})
+	})
+
+	mux.HandleFunc("/api/ui/open-main", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			View string `json:"view"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		host.ShowMain(strings.TrimSpace(req.View))
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/hide-panel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		host.HidePanel()
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/fit-panel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Height int `json:"height"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if req.Height > 0 {
+			host.FitPanel(req.Height)
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/copy", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		ok := host.Copy(req.Text)
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": ok})
+	})
+
+	mux.HandleFunc("/api/ui/paste", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		text, ok := host.Paste()
+		writeUIJSON(w, http.StatusOK, map[string]any{"text": text, "ok": ok})
+	})
+
+	mux.HandleFunc("/api/ui/pick-cert", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		path, err := host.PickCertFile()
+		if err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]string{"path": path})
+	})
+
+	mux.HandleFunc("/api/ui/pin", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		on := host.SetAlwaysOnTop(req.On)
+		writeUIJSON(w, http.StatusOK, map[string]bool{"on": on})
+	})
+
+	mux.HandleFunc("/api/ui/window-action", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Action string `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		host.WindowAction(req.Action)
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/quit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Force bool `json:"force"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		if req.Force {
+			go host.QuitImmediate()
+		} else {
+			go host.Quit()
+		}
+	})
+
+	mux.HandleFunc("/api/ui/restart", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if host.Mode() != "desktop" {
+			writeUIError(w, http.StatusBadRequest, "restart is only supported in desktop mode")
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		go host.Restart()
+	})
+
+	mux.HandleFunc("/api/ui/fonts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if host.Mode() != "desktop" || !fonts.Available {
+			writeUIJSON(w, http.StatusOK, map[string]any{
+				"available": false,
+				"families":  []fonts.Family{},
+			})
+			return
+		}
+		fams, err := fonts.List()
+		if err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"available": true,
+			"families":  fams,
+		})
+	})
+
+	mux.HandleFunc("/api/ui/autostart", func(w http.ResponseWriter, r *http.Request) {
+		supported := host.Mode() == "desktop" && autostart.Supported()
+		switch r.Method {
+		case http.MethodGet:
+			st := string(autostart.Off)
+			if supported {
+				st = string(autostart.Enabled())
+			}
+			writeUIJSON(w, http.StatusOK, map[string]any{
+				"supported": supported,
+				"state":     st,
+			})
+		case http.MethodPost:
+			if !supported {
+				writeUIError(w, http.StatusBadRequest, "autostart is only supported in desktop mode")
+				return
+			}
+			var req struct {
+				Enabled bool `json:"enabled"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeUIError(w, http.StatusBadRequest, "invalid JSON")
+				return
+			}
+			if err := autostart.Set(req.Enabled); err != nil {
+				writeUIError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeUIJSON(w, http.StatusOK, map[string]any{
+				"supported": true,
+				"state":     string(autostart.Enabled()),
+			})
+		default:
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+	})
+
+	mux.HandleFunc("/api/ui/memory", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"memory_bytes": sysinfo.ProcessTreeRSS(),
+		})
+	})
+
+	mux.HandleFunc("/api/ui/about", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		cfgPath := mgr.ConfigPath()
+		cfgDir := filepath.Dir(cfgPath)
+		listenAddr := mgr.Status().Proxy.ListenAddr
+		if listenAddr == "" {
+			listenAddr = mgr.Config().ListenAddr
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"version":            version,
+			"os":                 runtime.GOOS,
+			"arch":               runtime.GOARCH,
+			"go_version":         runtime.Version(),
+			"config_dir":         cfgDir,
+			"config_dir_display": abbreviateHome(cfgDir),
+			"config_path":        cfgPath,
+			"listen_addr":        listenAddr,
+			"memory_bytes":       sysinfo.ProcessTreeRSS(),
+			"log_count":          len(mgr.LogBuffer().Entries(0)),
+			"repo_url":           vaneRepoURL,
+			"issues_url":         vaneIssuesURL,
+			"releases_url":       vaneReleasesURL,
+			"license":            "MIT",
+		})
+	})
+
+	mux.HandleFunc("/api/ui/open-path", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if req.Target != "config_dir" {
+			writeUIError(w, http.StatusBadRequest, "unsupported path target")
+			return
+		}
+		if err := host.OpenConfigDir(); err != nil {
+			writeUIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/open-url", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if _, err := resolveAllowedURL(req.Target); err != nil {
+			writeUIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := host.OpenURL(req.Target); err != nil {
+			writeUIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/check-update", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, releaseCheckURL, nil)
+		if err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "Vane/"+version)
+		resp, err := updateHTTP.Do(req)
+		if err != nil {
+			writeUIError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound {
+			writeUIJSON(w, http.StatusOK, map[string]any{
+				"current":    version,
+				"latest":     "",
+				"has_update": false,
+				"url":        vaneReleasesURL,
+				"status":     "no_release",
+			})
+			return
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			writeUIError(w, http.StatusBadGateway, "release check returned HTTP "+strconv.Itoa(resp.StatusCode))
+			return
+		}
+		var rel struct {
+			TagName string `json:"tag_name"`
+			HTMLURL string `json:"html_url"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+			writeUIError(w, http.StatusBadGateway, "invalid release metadata")
+			return
+		}
+		latest := strings.TrimSpace(rel.TagName)
+		if latest == "" {
+			writeUIJSON(w, http.StatusOK, map[string]any{
+				"current":    version,
+				"latest":     "",
+				"has_update": false,
+				"url":        vaneReleasesURL,
+				"status":     "no_release",
+			})
+			return
+		}
+		hasUpdate := isNewerVersion(latest, version)
+		status := "up_to_date"
+		if hasUpdate {
+			status = "update_available"
+		}
+		url := strings.TrimSpace(rel.HTMLURL)
+		if url == "" {
+			url = vaneReleasesURL
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"current":    version,
+			"latest":     latest,
+			"has_update": hasUpdate,
+			"url":        url,
+			"status":     status,
+		})
+	})
+
+	// Core JSON API: sync desktop preferences whenever /api/config is saved.
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		apiSrv.ServeHTTP(rec, r)
+		if (r.Method == http.MethodPut || r.Method == http.MethodPost) && rec.status >= 200 && rec.status < 300 {
+			host.SyncPrefs(mgr.Config())
+		}
+	})
+
+	mux.Handle("/api/", apiSrv)
+
+	// Fallback for headless web mode; Wails v3 middleware intercepts this path on desktop.
+	mux.HandleFunc("/wails/runtime.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write([]byte("export {};\n"))
+	})
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		fileSrv.ServeHTTP(w, r)
+	})
+
+	return mux
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func writeUIJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeUIError(w http.ResponseWriter, code int, msg string) {
+	writeUIJSON(w, code, map[string]string{"error": msg})
+}
+
+func resolveAllowedURL(target string) (string, error) {
+	switch target {
+	case "repo":
+		return vaneRepoURL, nil
+	case "issues":
+		return vaneIssuesURL, nil
+	case "releases":
+		return vaneReleasesURL, nil
+	case "login_items":
+		if runtime.GOOS != "darwin" {
+			return "", errors.New("login items link is only available on macOS")
+		}
+		return autostart.LoginItemsURL, nil
+	default:
+		return "", errors.New("unsupported URL target")
+	}
+}
+
+func abbreviateHome(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	sep := string(filepath.Separator)
+	if strings.HasPrefix(path, home+sep) {
+		return "~" + path[len(home):]
+	}
+	return path
+}
+
+func parseSemver(v string) ([3]int, bool) {
+	s := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v), "v"), "V")
+	if i := strings.IndexAny(s, "-+"); i >= 0 {
+		s = s[:i]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) == 0 || len(parts) > 3 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func isNewerVersion(latest, current string) bool {
+	lv, lok := parseSemver(latest)
+	cv, cok := parseSemver(current)
+	if !lok || !cok {
+		return strings.TrimSpace(latest) != strings.TrimSpace(current)
+	}
+	for i := 0; i < 3; i++ {
+		if lv[i] != cv[i] {
+			return lv[i] > cv[i]
+		}
+	}
+	return false
+}

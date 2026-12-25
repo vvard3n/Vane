@@ -1,0 +1,1056 @@
+package tunnel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"vane/internal/config"
+	"vane/internal/netif"
+	"vane/internal/proxy"
+	"vane/internal/rules"
+	"vane/internal/sysproxy"
+)
+
+const (
+	StateDisconnected = "disconnected"
+	StateConnecting   = "connecting"
+	StateConnected    = "connected"
+	StateError        = "error"
+)
+
+var (
+	driversMu sync.RWMutex
+	drivers   = make(map[string]Driver)
+)
+
+// RegisterDriver registers a VPN protocol driver in the global registry.
+// Built-in drivers (ikev2, anyconnect) register themselves via init() when imported.
+func RegisterDriver(d Driver) {
+	if d == nil {
+		panic("tunnel: nil driver")
+	}
+	key := strings.ToLower(strings.TrimSpace(d.Protocol()))
+	if key == "" {
+		panic("tunnel: driver protocol cannot be empty")
+	}
+	driversMu.Lock()
+	drivers[key] = d
+	driversMu.Unlock()
+}
+
+// LookupDriver returns a registered driver by protocol identifier.
+func LookupDriver(protocol string) (Driver, bool) {
+	key := strings.ToLower(strings.TrimSpace(protocol))
+	if key == "" {
+		key = config.ProtocolIKEv2
+	}
+	driversMu.RLock()
+	d, ok := drivers[key]
+	driversMu.RUnlock()
+	return d, ok
+}
+
+// LogEntry is a single log record surfaced to the GUI.
+type LogEntry struct {
+	ID        int64  `json:"id"`
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+// ConnectionStatus describes the live state of a single configured VPN profile.
+type ConnectionStatus struct {
+	ProfileID   string `json:"profile_id"`
+	Name        string `json:"name"`
+	Protocol    string `json:"protocol"`
+	Server      string `json:"server"`
+	State       string `json:"state"`
+	LastError   string `json:"last_error,omitempty"`
+	LocalIP     string `json:"local_ip,omitempty"`
+	ConnectedAt string `json:"connected_at,omitempty"`
+}
+
+// StatusSnapshot describes the live tunnel & proxy state.
+type StatusSnapshot struct {
+	State             string             `json:"state"`
+	LastError         string             `json:"last_error,omitempty"`
+	ActiveProfileID   string             `json:"active_profile_id,omitempty"`
+	ActiveProfileName string             `json:"active_profile_name,omitempty"`
+	ActiveProtocol    string             `json:"active_protocol,omitempty"`
+	ActiveServer      string             `json:"active_server,omitempty"`
+	PasswordUpdatedAt string             `json:"password_updated_at,omitempty"`
+	LocalIP           string             `json:"local_ip,omitempty"`
+	LocalIP6          string             `json:"local_ip6,omitempty"`
+	TunnelDNS         []string           `json:"tunnel_dns,omitempty"`
+	CipherSuite       string             `json:"cipher_suite,omitempty"`
+	ESPSuite          string             `json:"esp_suite,omitempty"`
+	ServerSubnets     []string           `json:"server_subnets,omitempty"`
+	ServerDNSDomains  []string           `json:"server_dns_domains,omitempty"`
+	ServerTSr         []string           `json:"server_tsr,omitempty"`
+	ServerCPAttrs     []string           `json:"server_cp_attrs,omitempty"`
+	ConnectedAt       string             `json:"connected_at,omitempty"`
+	RoutingMode       string             `json:"routing_mode"`
+	OutboundInterface string             `json:"outbound_interface"`
+	SystemProxyActive bool               `json:"system_proxy_active"`
+	SystemProxyError  string             `json:"system_proxy_error,omitempty"`
+	Connections       []ConnectionStatus `json:"connections"`
+	Proxy             proxy.Stats        `json:"proxy"`
+}
+
+// LogBuffer captures slog records in a thread-safe ring buffer.
+type LogBuffer struct {
+	mu      sync.Mutex
+	entries []LogEntry
+	max     int
+	nextID  int64
+	level   *slog.LevelVar
+	stdout  slog.Handler
+}
+
+func NewLogBuffer(maxEntries int, verbose bool) *LogBuffer {
+	lvl := new(slog.LevelVar)
+	if verbose {
+		lvl.Set(slog.LevelDebug)
+	} else {
+		lvl.Set(slog.LevelInfo)
+	}
+	return &LogBuffer{
+		entries: make([]LogEntry, 0, maxEntries),
+		max:     maxEntries,
+		level:   lvl,
+		stdout:  slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}),
+	}
+}
+
+func (b *LogBuffer) SetVerbose(v bool) {
+	if v {
+		b.level.Set(slog.LevelDebug)
+	} else {
+		b.level.Set(slog.LevelInfo)
+	}
+}
+
+func (b *LogBuffer) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= b.level.Level()
+}
+
+func (b *LogBuffer) Handle(ctx context.Context, r slog.Record) error {
+	_ = b.stdout.Handle(ctx, r)
+
+	var sb strings.Builder
+	sb.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		sb.WriteString(" ")
+		sb.WriteString(a.Key)
+		sb.WriteString("=")
+		sb.WriteString(a.Value.String())
+		return true
+	})
+
+	b.mu.Lock()
+	b.nextID++
+	entry := LogEntry{
+		ID:        b.nextID,
+		Timestamp: r.Time.Format("15:04:05"),
+		Level:     r.Level.String(),
+		Message:   sb.String(),
+	}
+	if len(b.entries) >= b.max {
+		copy(b.entries, b.entries[1:])
+		b.entries[len(b.entries)-1] = entry
+	} else {
+		b.entries = append(b.entries, entry)
+	}
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *LogBuffer) WithAttrs(attrs []slog.Attr) slog.Handler { return b }
+func (b *LogBuffer) WithGroup(name string) slog.Handler       { return b }
+
+func (b *LogBuffer) Entries(sinceID int64) []LogEntry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]LogEntry, 0, len(b.entries))
+	for _, e := range b.entries {
+		if e.ID > sinceID {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (b *LogBuffer) Clear() {
+	b.mu.Lock()
+	b.entries = b.entries[:0]
+	b.mu.Unlock()
+}
+
+type session struct {
+	profileID   string
+	gen         uint64
+	state       string
+	lastErr     string
+	proto       string
+	client      Client
+	dialCancel  context.CancelFunc
+	connectedAt time.Time
+}
+
+func isSessionLive(s *session) bool {
+	return s != nil && (s.state == StateConnecting || s.state == StateConnected || s.state == StateError)
+}
+
+// Manager coordinates config, multi-protocol multi-session tunnel lifecycle, split matcher, and mixed proxy.
+type Manager struct {
+	configPath string
+	logBuf     *LogBuffer
+	logger     *slog.Logger
+
+	mu           sync.RWMutex
+	cfg          config.Config
+	matcher      *rules.Matcher
+	sessions     map[string]*session
+	nextGen      uint64
+	proxySrv     *proxy.Server
+	sysProxy     *sysproxy.Controller
+	sysProxyOpMu sync.Mutex
+	driverLookup func(protocol string) (Driver, bool)
+}
+
+func NewManager(configPath string, cfg config.Config) (*Manager, error) {
+	cfg.Normalize()
+	logBuf := NewLogBuffer(500, cfg.VerboseLog)
+	logger := slog.New(logBuf)
+
+	m := &Manager{
+		configPath:   configPath,
+		logBuf:       logBuf,
+		logger:       logger,
+		cfg:          cfg,
+		sessions:     make(map[string]*session),
+		sysProxy:     sysproxy.NewDefaultController(logger),
+		driverLookup: LookupDriver,
+	}
+	m.recompileRulesLocked()
+	m.proxySrv = proxy.NewServer(m, logger)
+	if err := m.proxySrv.Start(cfg.ListenAddr); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Manager) Logger() *slog.Logger  { return m.logger }
+func (m *Manager) LogBuffer() *LogBuffer { return m.logBuf }
+func (m *Manager) ConfigPath() string    { return m.configPath }
+
+func (m *Manager) cloneConfigLocked() config.Config {
+	cp := m.cfg
+	cp.Rules = append([]config.Rule(nil), m.cfg.Rules...)
+	cp.Profiles = append([]config.VPNProfile(nil), m.cfg.Profiles...)
+	return cp
+}
+
+func (m *Manager) Config() config.Config {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cloneConfigLocked()
+}
+
+func (m *Manager) UpdateConfig(next config.Config) error {
+	next.Normalize()
+	if err := config.Save(m.configPath, next); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	oldListen := m.cfg.ListenAddr
+	m.cfg = next
+	m.logBuf.SetVerbose(next.VerboseLog)
+	m.recompileRulesLocked()
+
+	var staleIDs []string
+	for id := range m.sessions {
+		if next.FindProfileIndex(id) < 0 {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, id := range staleIDs {
+		m.closeSession(id)
+	}
+
+	if oldListen != next.ListenAddr {
+		if err := m.proxySrv.Restart(next.ListenAddr); err != nil {
+			m.logger.Error("failed to restart proxy on new listen address", "addr", next.ListenAddr, "err", err)
+			return err
+		}
+	}
+	active := next.ActiveProfile()
+	m.logger.Info("configuration saved", "profile", active.Name, "protocol", active.Protocol, "routing_mode", next.RoutingMode, "listen", next.ListenAddr, "outbound_if", next.OutboundInterface)
+	m.syncSystemProxy()
+	return nil
+}
+
+// ActivateProfile changes the default VPN profile and optionally starts connecting it without disconnecting others.
+func (m *Manager) ActivateProfile(profileID string, reconnect bool) error {
+	m.mu.Lock()
+	next := m.cloneConfigLocked()
+	prof, err := next.SetActiveProfile(profileID)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+
+	if err := config.Save(m.configPath, next); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.cfg = next
+	m.mu.Unlock()
+
+	m.logger.Info("default profile switched", "id", prof.ID, "name", prof.Name, "protocol", prof.Protocol, "server", prof.Server)
+
+	if reconnect {
+		return m.ConnectProfile(prof.ID, false)
+	}
+	return nil
+}
+
+// UpdatePassword updates the password for profileID (or the active/default profile if empty)
+// and optionally reconnects that profile's session if it is live.
+func (m *Manager) UpdatePassword(profileID, password string, reconnect bool) error {
+	m.mu.Lock()
+	next := m.cloneConfigLocked()
+	prof, isActive, err := next.UpdateProfilePassword(profileID, password)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	hasLiveSession := isSessionLive(m.sessions[prof.ID])
+	m.mu.Unlock()
+
+	if err := config.Save(m.configPath, next); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.cfg = next
+	m.mu.Unlock()
+
+	m.logger.Info("profile password updated", "id", prof.ID, "name", prof.Name, "active", isActive, "reconnect", reconnect)
+
+	if reconnect && hasLiveSession {
+		return m.ConnectProfile(prof.ID, true)
+	}
+	return nil
+}
+
+func (m *Manager) recompileRulesLocked() {
+	matcher, warns := rules.Compile(m.cfg.Rules)
+	m.matcher = matcher
+	for _, w := range warns {
+		m.logger.Warn("rule warning", "detail", w)
+	}
+}
+
+// ConnectProfile starts connecting the specified VPN profile asynchronously.
+// When reconnect is true, any existing session for that profile is closed first.
+func (m *Manager) ConnectProfile(id string, reconnect bool) error {
+	targetID := strings.TrimSpace(id)
+	if reconnect && targetID != "" {
+		m.closeSession(targetID)
+	}
+
+	m.mu.Lock()
+	next := m.cloneConfigLocked()
+	idx := next.FindProfileIndex(targetID)
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("profile %q not found", targetID)
+	}
+	prof := next.Profiles[idx]
+	if err := prof.ValidateForConnect(); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	driver, ok := m.driverLookup(prof.Protocol)
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("no driver registered for protocol %q", prof.Protocol)
+	}
+
+	existing := m.sessions[prof.ID]
+	if existing != nil && (existing.state == StateConnecting || existing.state == StateConnected) {
+		needSave := !next.Profiles[idx].Enabled
+		if needSave {
+			next.Profiles[idx].Enabled = true
+		}
+		m.mu.Unlock()
+		if needSave {
+			if err := config.Save(m.configPath, next); err != nil {
+				return err
+			}
+			m.mu.Lock()
+			m.cfg = next
+			m.mu.Unlock()
+		}
+		return nil
+	}
+
+	// Persist Enabled=true and promote to default if the current default has no live session.
+	next.Profiles[idx].Enabled = true
+	if next.ActiveProfileID != prof.ID && !isSessionLive(m.sessions[next.ActiveProfileID]) {
+		_, _ = next.SetActiveProfile(prof.ID)
+	}
+
+	m.nextGen++
+	gen := m.nextGen
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	s := &session{
+		profileID:  prof.ID,
+		gen:        gen,
+		state:      StateConnecting,
+		proto:      driver.Protocol(),
+		dialCancel: dialCancel,
+	}
+	m.sessions[prof.ID] = s
+	m.mu.Unlock()
+
+	if err := config.Save(m.configPath, next); err != nil {
+		dialCancel()
+		m.mu.Lock()
+		if cur := m.sessions[prof.ID]; cur != nil && cur.gen == gen {
+			delete(m.sessions, prof.ID)
+		}
+		m.mu.Unlock()
+		return err
+	}
+
+	m.mu.Lock()
+	m.cfg = next
+	m.mu.Unlock()
+
+	go m.dialAsync(prof.ID, gen, dialCtx, dialCancel, driver, prof)
+	return nil
+}
+
+// Connect initiates asynchronous connections for all enabled profiles,
+// or the default profile if none are explicitly enabled.
+func (m *Manager) Connect() error {
+	m.mu.RLock()
+	var ids []string
+	for _, p := range m.cfg.Profiles {
+		if p.Enabled {
+			ids = append(ids, p.ID)
+		}
+	}
+	if len(ids) == 0 {
+		ids = append(ids, m.cfg.ActiveProfile().ID)
+	}
+	m.mu.RUnlock()
+
+	var errs []error
+	for _, id := range ids {
+		if err := m.ConnectProfile(id, false); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) dialAsync(profileID string, gen uint64, dialCtx context.Context, dialCancel context.CancelFunc, driver Driver, prof config.VPNProfile) {
+	defer dialCancel()
+
+	ifLabel := prof.OutboundInterface
+	if ifLabel == "" {
+		ifLabel = "auto"
+	}
+	m.logger.Info("connecting tunnel", "profile", prof.Name, "protocol", driver.DisplayName(), "server", prof.Server, "interface", ifLabel)
+
+	opts := DialOptions{
+		Profile: prof,
+		Logger:  m.logger,
+		DialTCP: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d, err := netif.NewDirectDialer(prof.OutboundInterface, 20*time.Second)
+			if err != nil {
+				return nil, err
+			}
+			return d.DialContext(ctx, network, addr)
+		},
+		DialPacket: func(ctx context.Context, network, addr string) (net.PacketConn, error) {
+			bd := &netif.BoundPacketDialer{InterfaceName: prof.OutboundInterface}
+			return bd.DialPacket(ctx, network, addr)
+		},
+	}
+
+	client, err := driver.Dial(dialCtx, opts)
+	if err != nil {
+		m.setDialError(profileID, gen, prof.Name, driver.DisplayName(), err)
+		return
+	}
+
+	m.mu.Lock()
+	s := m.sessions[profileID]
+	if s == nil || s.gen != gen {
+		m.mu.Unlock()
+		_ = client.Close()
+		return
+	}
+	s.client = client
+	s.proto = driver.Protocol()
+	s.dialCancel = nil
+	s.state = StateConnected
+	s.lastErr = ""
+	s.connectedAt = time.Now()
+	m.mu.Unlock()
+
+	info := client.Info()
+	m.logger.Info("tunnel connected",
+		"profile", prof.Name,
+		"protocol", driver.DisplayName(),
+		"local_ip", formatAddr(info.LocalIP),
+		"dns", formatAddrs(info.DNS),
+		"subnets", formatPrefixes(info.Subnets),
+		"dns_domains", strings.Join(info.DNSDomains, ","),
+		"tsr", strings.Join(info.RemoteTS, ","),
+		"attrs", strings.Join(info.RawAttrs, "; "),
+		"suite", info.CipherSuite,
+		"interface", ifLabel,
+	)
+	m.syncSystemProxy()
+}
+
+func (m *Manager) setDialError(profileID string, gen uint64, profileName, protoName string, err error) {
+	m.mu.Lock()
+	s := m.sessions[profileID]
+	if s == nil || s.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	s.dialCancel = nil
+	if errors.Is(err, context.Canceled) {
+		delete(m.sessions, profileID)
+	} else {
+		s.state = StateError
+		s.lastErr = err.Error()
+		m.logger.Error("tunnel connection failed", "profile", profileName, "protocol", protoName, "err", err)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) closeSession(profileID string) {
+	m.mu.Lock()
+	s := m.sessions[profileID]
+	if s == nil {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.sessions, profileID)
+	cancel := s.dialCancel
+	client := s.client
+	proto := s.proto
+	profName := profileID
+	if idx := m.cfg.FindProfileIndex(profileID); idx >= 0 {
+		profName = m.cfg.Profiles[idx].Name
+	}
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil {
+		m.logger.Info("disconnecting tunnel", "profile", profName, "protocol", proto)
+		_ = client.Close()
+		m.logger.Info("tunnel disconnected", "profile", profName, "protocol", proto)
+	}
+	m.syncSystemProxy()
+}
+
+// DisconnectProfile disables the specified profile's persisted toggle and closes its session.
+func (m *Manager) DisconnectProfile(id string) error {
+	targetID := strings.TrimSpace(id)
+	m.mu.Lock()
+	next := m.cloneConfigLocked()
+	idx := next.FindProfileIndex(targetID)
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("profile %q not found", targetID)
+	}
+	next.Profiles[idx].Enabled = false
+	if next.ActiveProfileID == targetID {
+		for _, p := range next.Profiles {
+			if p.ID != targetID && isSessionLive(m.sessions[p.ID]) {
+				_, _ = next.SetActiveProfile(p.ID)
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if err := config.Save(m.configPath, next); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.cfg = next
+	m.mu.Unlock()
+
+	m.closeSession(targetID)
+	return nil
+}
+
+// Disconnect closes all active tunnels and cancels any in-flight dials
+// without clearing profiles' persisted Enabled state.
+func (m *Manager) Disconnect() {
+	m.mu.Lock()
+	type closing struct {
+		id     string
+		name   string
+		proto  string
+		cancel context.CancelFunc
+		client Client
+	}
+	items := make([]closing, 0, len(m.sessions))
+	for id, s := range m.sessions {
+		name := id
+		if idx := m.cfg.FindProfileIndex(id); idx >= 0 {
+			name = m.cfg.Profiles[idx].Name
+		}
+		items = append(items, closing{
+			id:     id,
+			name:   name,
+			proto:  s.proto,
+			cancel: s.dialCancel,
+			client: s.client,
+		})
+	}
+	m.sessions = make(map[string]*session)
+	m.mu.Unlock()
+
+	for _, it := range items {
+		if it.cancel != nil {
+			it.cancel()
+		}
+		if it.client != nil {
+			m.logger.Info("disconnecting tunnel", "profile", it.name, "protocol", it.proto)
+			_ = it.client.Close()
+			m.logger.Info("tunnel disconnected", "profile", it.name, "protocol", it.proto)
+		}
+	}
+	m.syncSystemProxy()
+}
+
+// ResetStats clears cumulative proxy counters and request history.
+func (m *Manager) ResetStats() {
+	m.proxySrv.ResetStats()
+}
+
+// Shutdown cleanly stops all tunnels, restores system proxy, and stops the proxy server.
+func (m *Manager) Shutdown() {
+	m.Disconnect()
+	m.syncSystemProxy()
+	m.proxySrv.Stop()
+}
+
+// syncSystemProxy reconciles OS system proxy takeover with current tunnel state and routing mode.
+// Must never be called while holding m.mu.
+func (m *Manager) syncSystemProxy() {
+	m.sysProxyOpMu.Lock()
+	defer m.sysProxyOpMu.Unlock()
+
+	if m.sysProxy == nil {
+		return
+	}
+
+	m.mu.RLock()
+	connected := false
+	for _, s := range m.sessions {
+		if s.state == StateConnected {
+			connected = true
+			break
+		}
+	}
+	mode := m.cfg.RoutingMode
+	server := m.cfg.ActiveProfile().Server
+	listenAddr := m.cfg.ListenAddr
+	m.mu.RUnlock()
+
+	if connected && (mode == config.RoutingModeSplitRules || mode == config.RoutingModeGlobal) {
+		if liveAddr := m.proxySrv.Stats().ListenAddr; liveAddr != "" {
+			listenAddr = liveAddr
+		}
+		target, err := sysproxy.BuildTarget(listenAddr, server)
+		if err != nil {
+			m.logger.Warn("build system proxy target failed", "err", err)
+			return
+		}
+		if err := m.sysProxy.Enable(target); err != nil {
+			m.logger.Warn("enable system proxy failed", "mode", mode, "err", err)
+		}
+		return
+	}
+
+	if err := m.sysProxy.Disable(); err != nil {
+		m.logger.Warn("restore system proxy failed", "err", err)
+	}
+}
+
+// Status returns a snapshot of current state, per-connection statuses, and proxy counters.
+func (m *Manager) Status() StatusSnapshot {
+	m.mu.RLock()
+	active := m.cfg.ActiveProfile()
+	profiles := append([]config.VPNProfile(nil), m.cfg.Profiles...)
+	type sessSnap struct {
+		id          string
+		name        string
+		state       string
+		lastErr     string
+		proto       string
+		client      Client
+		connectedAt time.Time
+	}
+	conns := make([]ConnectionStatus, 0, len(profiles))
+	snaps := make([]sessSnap, 0, len(profiles))
+	hasConnected := false
+	hasConnecting := false
+	hasError := false
+	firstErr := ""
+	defaultErr := ""
+
+	var primary *sessSnap
+	for _, p := range profiles {
+		s := m.sessions[p.ID]
+		cs := ConnectionStatus{
+			ProfileID: p.ID,
+			Name:      p.Name,
+			Protocol:  p.Protocol,
+			Server:    p.Server,
+			State:     StateDisconnected,
+		}
+		var snap sessSnap
+		snap.id = p.ID
+		snap.name = p.Name
+		snap.state = StateDisconnected
+		snap.proto = p.Protocol
+		if s != nil {
+			cs.State = s.state
+			cs.LastError = s.lastErr
+			if s.proto != "" {
+				cs.Protocol = s.proto
+				snap.proto = s.proto
+			}
+			if !s.connectedAt.IsZero() {
+				cs.ConnectedAt = s.connectedAt.Format(time.RFC3339)
+			}
+			snap.state = s.state
+			snap.lastErr = s.lastErr
+			snap.client = s.client
+			snap.connectedAt = s.connectedAt
+
+			switch s.state {
+			case StateConnected:
+				hasConnected = true
+			case StateConnecting:
+				hasConnecting = true
+			case StateError:
+				hasError = true
+				if p.ID == active.ID {
+					defaultErr = s.lastErr
+				} else if firstErr == "" {
+					firstErr = p.Name + ": " + s.lastErr
+				}
+			}
+		}
+		conns = append(conns, cs)
+		snaps = append(snaps, snap)
+	}
+
+	// Primary session for aggregate detail fields: default if connected, else first connected in config order.
+	for i := range snaps {
+		if snaps[i].id == active.ID && snaps[i].state == StateConnected {
+			primary = &snaps[i]
+			break
+		}
+	}
+	if primary == nil {
+		for i := range snaps {
+			if snaps[i].state == StateConnected {
+				primary = &snaps[i]
+				break
+			}
+		}
+	}
+
+	aggState := StateDisconnected
+	aggErr := ""
+	switch {
+	case hasConnected:
+		aggState = StateConnected
+	case hasConnecting:
+		aggState = StateConnecting
+	case hasError:
+		aggState = StateError
+		if defaultErr != "" {
+			aggErr = defaultErr
+		} else {
+			aggErr = firstErr
+		}
+	}
+
+	proto := active.Protocol
+	if primary != nil && primary.proto != "" {
+		proto = primary.proto
+	} else if defSess := m.sessions[active.ID]; defSess != nil && defSess.proto != "" && defSess.state == StateConnecting {
+		proto = defSess.proto
+	}
+
+	st := StatusSnapshot{
+		State:             aggState,
+		LastError:         aggErr,
+		ActiveProfileID:   active.ID,
+		ActiveProfileName: active.Name,
+		ActiveProtocol:    proto,
+		ActiveServer:      active.Server,
+		PasswordUpdatedAt: active.PasswordUpdatedAt,
+		RoutingMode:       m.cfg.RoutingMode,
+		OutboundInterface: m.cfg.OutboundInterface,
+		Connections:       conns,
+		Proxy:             m.proxySrv.Stats(),
+	}
+	if m.sysProxy != nil {
+		st.SystemProxyActive, st.SystemProxyError = m.sysProxy.State()
+	}
+	var primaryClient Client
+	var primaryConnectedAt time.Time
+	if primary != nil {
+		primaryClient = primary.client
+		primaryConnectedAt = primary.connectedAt
+	}
+	m.mu.RUnlock()
+
+	// Query client.Info() outside m.mu.
+	for i := range snaps {
+		if snaps[i].client != nil {
+			info := snaps[i].client.Info()
+			if info.LocalIP.IsValid() {
+				st.Connections[i].LocalIP = info.LocalIP.String()
+			}
+			if info.Protocol != "" {
+				st.Connections[i].Protocol = info.Protocol
+			}
+		}
+	}
+
+	if primaryClient != nil {
+		info := primaryClient.Info()
+		if info.Protocol != "" {
+			st.ActiveProtocol = info.Protocol
+		}
+		if info.LocalIP.IsValid() {
+			st.LocalIP = info.LocalIP.String()
+		}
+		if info.LocalIP6.IsValid() {
+			st.LocalIP6 = info.LocalIP6.String()
+		}
+		for _, d := range info.DNS {
+			st.TunnelDNS = append(st.TunnelDNS, d.String())
+		}
+		for _, d := range info.DNS6 {
+			st.TunnelDNS = append(st.TunnelDNS, d.String())
+		}
+		for _, p := range info.Subnets {
+			st.ServerSubnets = append(st.ServerSubnets, p.String())
+		}
+		st.CipherSuite = info.CipherSuite
+		st.ESPSuite = info.CipherSuite
+		st.ServerDNSDomains = info.DNSDomains
+		st.ServerTSr = info.RemoteTS
+		st.ServerCPAttrs = info.RawAttrs
+	}
+	if !primaryConnectedAt.IsZero() {
+		st.ConnectedAt = primaryConnectedAt.Format(time.RFC3339)
+	}
+	return st
+}
+
+// ProxySnippet returns ready-to-paste [Proxy] and [Rule] configuration for upstream proxy clients.
+func (m *Manager) ProxySnippet() string {
+	m.mu.RLock()
+	cfg := m.cfg
+	m.mu.RUnlock()
+
+	host, port, err := net.SplitHostPort(cfg.ListenAddr)
+	if err != nil {
+		host = "127.0.0.1"
+		port = "10808"
+	}
+
+	var sb strings.Builder
+	sb.WriteString("[Proxy]\n")
+	sb.WriteString(fmt.Sprintf("IKEv2-VPN = socks5, %s, %s\n\n", host, port))
+	sb.WriteString("[Rule]\n")
+	hasEnabledRule := false
+	for _, r := range cfg.Rules {
+		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			continue
+		}
+		hasEnabledRule = true
+		typ := strings.ToUpper(strings.TrimSpace(r.Type))
+		val := strings.TrimSpace(r.Value)
+		if typ == "IP-CIDR" || typ == "IP-CIDR6" {
+			sb.WriteString(fmt.Sprintf("%s, %s, IKEv2-VPN, no-resolve\n", typ, val))
+		} else {
+			sb.WriteString(fmt.Sprintf("%s, %s, IKEv2-VPN\n", typ, val))
+		}
+	}
+	if !hasEnabledRule {
+		sb.WriteString("# 在「规则」页添加规则后，这里会自动生成对应的上游代理规则片段\n")
+		sb.WriteString("DOMAIN-SUFFIX, example.internal, IKEv2-VPN\n")
+		sb.WriteString("IP-CIDR, 10.0.0.0/8, IKEv2-VPN, no-resolve\n")
+	}
+	return sb.String()
+}
+
+// --- proxy.Router implementation ---
+
+func (m *Manager) resolveProfileLocked(policy string) (id, name string) {
+	pol := strings.TrimSpace(policy)
+	if pol != "" {
+		if idx := m.cfg.FindProfileIndex(pol); idx >= 0 {
+			return m.cfg.Profiles[idx].ID, m.cfg.Profiles[idx].Name
+		}
+	}
+	def := m.cfg.ActiveProfile()
+	return def.ID, def.Name
+}
+
+func (m *Manager) Decide(host string) proxy.RouteDecision {
+	m.mu.RLock()
+	mode := m.cfg.RoutingMode
+	matcher := m.matcher
+	res, matched := matcher.Match(host)
+	var defID, defName, targetID, targetName string
+	if matched {
+		targetID, targetName = m.resolveProfileLocked(res.Policy)
+	} else if mode == config.RoutingModeVPNOnly || mode == config.RoutingModeGlobal {
+		def := m.cfg.ActiveProfile()
+		defID, defName = def.ID, def.Name
+	}
+	m.mu.RUnlock()
+
+	if matched {
+		return proxy.RouteDecision{
+			UseVPN:    true,
+			ProfileID: targetID,
+			Via:       targetName,
+			Reason:    res.Rule,
+		}
+	}
+	if mode == config.RoutingModeVPNOnly {
+		return proxy.RouteDecision{
+			UseVPN:    true,
+			ProfileID: defID,
+			Via:       defName,
+			Reason:    "mode:vpn_only",
+		}
+	}
+	if mode == config.RoutingModeGlobal {
+		return proxy.RouteDecision{
+			UseVPN:    true,
+			ProfileID: defID,
+			Via:       defName,
+			Reason:    "mode:global",
+		}
+	}
+	return proxy.RouteDecision{UseVPN: false, Reason: "default:direct"}
+}
+
+func (m *Manager) DialVPN(ctx context.Context, profileID, host, port string) (net.Conn, error) {
+	m.mu.RLock()
+	targetID := strings.TrimSpace(profileID)
+	if targetID == "" {
+		targetID = m.cfg.ActiveProfile().ID
+	}
+	profName := targetID
+	dnsOverride := m.cfg.DNSOverride
+	if idx := m.cfg.FindProfileIndex(targetID); idx >= 0 {
+		profName = m.cfg.Profiles[idx].Name
+		dnsOverride = m.cfg.Profiles[idx].DNSOverride
+	}
+	s := m.sessions[targetID]
+	var client Client
+	if s != nil {
+		client = s.client
+	}
+	m.mu.RUnlock()
+
+	if client == nil {
+		return nil, fmt.Errorf("VPN connection %q is not connected", profName)
+	}
+
+	targetHost := host
+	if _, err := netip.ParseAddr(host); err != nil {
+		// Resolve domain inside the target VPN tunnel so internal/private DNS names work cleanly.
+		resolver := client.Resolver(dnsOverride)
+		ips, rerr := resolver.LookupNetIP(ctx, "ip4", host)
+		if rerr != nil || len(ips) == 0 {
+			ips, rerr = resolver.LookupNetIP(ctx, "ip", host)
+			if rerr != nil {
+				return nil, fmt.Errorf("tunnel DNS resolve %q: %w", host, rerr)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("tunnel DNS resolve %q: no addresses", host)
+		}
+		targetHost = ips[0].Unmap().String()
+	}
+
+	return client.DialContext(ctx, "tcp", net.JoinHostPort(targetHost, port))
+}
+
+func (m *Manager) DialDirect(ctx context.Context, host, port string) (net.Conn, error) {
+	m.mu.RLock()
+	directIF := m.cfg.DirectInterface
+	m.mu.RUnlock()
+
+	d, err := netif.NewDirectDialer(directIF, 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+}
+
+func formatAddr(a netip.Addr) string {
+	if !a.IsValid() {
+		return ""
+	}
+	return a.String()
+}
+
+func formatAddrs(addrs []netip.Addr) string {
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.String())
+	}
+	return strings.Join(out, ",")
+}
+
+func formatPrefixes(pfxs []netip.Prefix) string {
+	out := make([]string, 0, len(pfxs))
+	for _, p := range pfxs {
+		out = append(out, p.String())
+	}
+	return strings.Join(out, ",")
+}

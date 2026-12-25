@@ -1,0 +1,177 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"vane/internal/config"
+	"vane/internal/tunnel"
+)
+
+func TestControlAPI(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	const tok = "secret-token-123"
+	srv := NewServer(mgr, tok)
+
+	// 1. Unauthorized request must fail
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", rec.Code)
+	}
+
+	// 2. Authorized status request
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 status, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Update config and verify proxy snippet generation
+	updated := cfg
+	updated.ListenAddr = "127.0.0.1:10899"
+	updated.Rules = []config.Rule{
+		{Type: "DOMAIN-SUFFIX", Value: "corp.example.com", Enabled: true},
+		{Type: "IP-CIDR", Value: "10.99.0.0/16", Enabled: true},
+	}
+	body, _ := json.Marshal(updated)
+	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 PUT /api/config, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/proxy-config", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET /api/proxy-config, got %d", rec.Code)
+	}
+	var snip struct {
+		Snippet string `json:"snippet"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snip); err != nil {
+		t.Fatalf("decode proxy snippet: %v", err)
+	}
+	if !strings.Contains(snip.Snippet, "IKEv2-VPN = socks5, 127.0.0.1, 10899") ||
+		!strings.Contains(snip.Snippet, "DOMAIN-SUFFIX, corp.example.com, IKEv2-VPN") ||
+		!strings.Contains(snip.Snippet, "IP-CIDR, 10.99.0.0/16, IKEv2-VPN, no-resolve") {
+		t.Fatalf("unexpected proxy snippet:\n%s", snip.Snippet)
+	}
+
+	// 4. Multi-profile save, activate, and quick password update
+	updated.Profiles = []config.VPNProfile{
+		{ID: "p-office", Name: "公司主线", Server: "vpn1.example.com", AuthMode: config.AuthModeEAP, Username: "alice", Password: "old"},
+		{ID: "p-backup", Name: "备用线路", Server: "vpn2.example.com", AuthMode: config.AuthModeEAP, Username: "bob", Password: "p2"},
+	}
+	updated.ActiveProfileID = "p-office"
+	body, _ = json.Marshal(updated)
+	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 PUT multi-profile config, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Activate backup profile (without dialing)
+	req = httptest.NewRequest(http.MethodPost, "/api/profiles/activate", strings.NewReader(`{"id":"p-backup","reconnect":false}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 activate profile, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := mgr.Config(); got.ActiveProfileID != "p-backup" || got.Server != "vpn2.example.com" {
+		t.Fatalf("expected active profile p-backup/vpn2.example.com, got %q/%q", got.ActiveProfileID, got.Server)
+	}
+
+	// Quick password update on active profile
+	req = httptest.NewRequest(http.MethodPost, "/api/profiles/password", strings.NewReader(`{"password":"daily-new-pass","reconnect":false}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 update password, got %d: %s", rec.Code, rec.Body.String())
+	}
+	gotCfg := mgr.Config()
+	if gotCfg.Password != "daily-new-pass" || gotCfg.ActiveProfile().Password != "daily-new-pass" || gotCfg.ActiveProfile().PasswordUpdatedAt == "" {
+		t.Fatalf("password update did not sync cleanly: active=%+v", gotCfg.ActiveProfile())
+	}
+
+	// 5. AnyConnect profile save and activate round-trip
+	updated.Profiles = append(updated.Profiles, config.VPNProfile{
+		ID:                 "p-ac",
+		Name:               "AnyConnect 网关",
+		Protocol:           config.ProtocolAnyConnect,
+		Server:             "ac.example.com:443",
+		AuthGroup:          "Engineering",
+		Cookie:             "webvpn-tok",
+		InsecureSkipVerify: true,
+	})
+	body, _ = json.Marshal(updated)
+	req = httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 PUT AnyConnect profile, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/profiles/activate", strings.NewReader(`{"id":"p-ac","reconnect":false}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 activate AnyConnect profile, got %d: %s", rec.Code, rec.Body.String())
+	}
+	acCfg := mgr.Config()
+	if acCfg.ActiveProfileID != "p-ac" || acCfg.Protocol != config.ProtocolAnyConnect || acCfg.AuthGroup != "Engineering" || !acCfg.InsecureSkipVerify {
+		t.Fatalf("unexpected active AnyConnect config: %+v", acCfg.ActiveProfile())
+	}
+
+	// 6. Per-profile connect/disconnect method checks and unknown profile error.
+	req = httptest.NewRequest(http.MethodGet, "/api/profiles/connect", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET /api/profiles/connect, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/profiles/disconnect", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET /api/profiles/disconnect, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/profiles/disconnect", strings.NewReader(`{"id":"does-not-exist"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 disconnecting unknown profile, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

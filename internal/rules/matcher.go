@@ -1,0 +1,147 @@
+package rules
+
+import (
+	"fmt"
+	"net/netip"
+	"strings"
+
+	"vane/internal/config"
+)
+
+type ruleKind uint8
+
+const (
+	kindDomain ruleKind = iota + 1
+	kindSuffix
+	kindKeyword
+	kindCIDR
+)
+
+type entry struct {
+	kind   ruleKind
+	value  string
+	prefix netip.Prefix
+	policy string
+}
+
+// Result describes a matched rule and its configured target policy (profile ID, or "" for default).
+type Result struct {
+	Rule   string
+	Policy string
+}
+
+// Matcher evaluates whether a target host (domain or IP) matches the VPN split rules
+// in configuration order (first match wins).
+type Matcher struct {
+	entries []entry
+}
+
+// Compile compiles enabled rules into an immutable ordered Matcher.
+// Invalid rules are returned as warnings rather than fatal errors so one typo doesn't break everything.
+func Compile(list []config.Rule) (*Matcher, []string) {
+	m := &Matcher{}
+	var warnings []string
+
+	for _, r := range list {
+		if !r.Enabled {
+			continue
+		}
+		typ := strings.ToUpper(strings.TrimSpace(r.Type))
+		val := strings.TrimSpace(r.Value)
+		if val == "" {
+			continue
+		}
+		policy := strings.TrimSpace(r.Policy)
+
+		switch typ {
+		case "DOMAIN":
+			d := normalizeDomain(val)
+			if d != "" {
+				m.entries = append(m.entries, entry{kind: kindDomain, value: d, policy: policy})
+			}
+		case "DOMAIN-SUFFIX":
+			s := strings.TrimPrefix(normalizeDomain(val), ".")
+			if s != "" {
+				m.entries = append(m.entries, entry{kind: kindSuffix, value: s, policy: policy})
+			}
+		case "DOMAIN-KEYWORD":
+			kw := strings.ToLower(val)
+			if kw != "" {
+				m.entries = append(m.entries, entry{kind: kindKeyword, value: kw, policy: policy})
+			}
+		case "IP-CIDR", "IP-CIDR6":
+			if !strings.Contains(val, "/") {
+				if addr, err := netip.ParseAddr(val); err == nil {
+					bits := 32
+					if addr.Is6() {
+						bits = 128
+					}
+					m.entries = append(m.entries, entry{
+						kind:   kindCIDR,
+						prefix: netip.PrefixFrom(addr.Unmap(), bits),
+						policy: policy,
+					})
+					continue
+				}
+			}
+			pfx, err := netip.ParsePrefix(val)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("invalid %s rule %q: %v", typ, val, err))
+				continue
+			}
+			m.entries = append(m.entries, entry{
+				kind:   kindCIDR,
+				prefix: pfx.Masked(),
+				policy: policy,
+			})
+		default:
+			warnings = append(warnings, fmt.Sprintf("unknown rule type %q for value %q", typ, val))
+		}
+	}
+	return m, warnings
+}
+
+// Match returns the first matching rule result and true if host should route through VPN.
+func (m *Matcher) Match(host string) (Result, bool) {
+	if m == nil {
+		return Result{}, false
+	}
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return Result{}, false
+	}
+
+	// Check IP literal against CIDR entries only, preserving rule order.
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		for _, e := range m.entries {
+			if e.kind == kindCIDR && e.prefix.Contains(addr) {
+				return Result{Rule: "IP-CIDR:" + e.prefix.String(), Policy: e.policy}, true
+			}
+		}
+		return Result{}, false
+	}
+
+	d := normalizeDomain(h)
+	for _, e := range m.entries {
+		switch e.kind {
+		case kindDomain:
+			if d == e.value {
+				return Result{Rule: "DOMAIN:" + e.value, Policy: e.policy}, true
+			}
+		case kindSuffix:
+			if d == e.value || strings.HasSuffix(d, "."+e.value) {
+				return Result{Rule: "DOMAIN-SUFFIX:" + e.value, Policy: e.policy}, true
+			}
+		case kindKeyword:
+			if strings.Contains(d, e.value) {
+				return Result{Rule: "DOMAIN-KEYWORD:" + e.value, Policy: e.policy}, true
+			}
+		}
+	}
+	return Result{}, false
+}
+
+func normalizeDomain(s string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+}

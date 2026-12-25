@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+._*
+
+# Build artifacts
+build/bin/
+dist/
+*.app/
+ikev2bridge
+ikev2bridge.exe
+ikev2bridge-dev
+vane
+vane.exe
+vane-dev
+vane-nogui
+
+# Go
+*.test
+*.out
+
+# Local secrets / configs
+config.json
+*.pem
+*.crt
+*.key
