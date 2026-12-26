@@ -267,7 +267,8 @@ func (s *Server) handleProxyConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
-		"snippet": s.mgr.ProxySnippet(),
+		"snippet":      s.mgr.ProxySnippet(),
+		"yaml_snippet": s.mgr.ProxySnippetYAML(),
 	})
 }
 

@@ -12,6 +12,7 @@ import {
   formatBytes,
   formatUptime,
   highlightINI,
+  highlightYAML,
   openMenu,
   openModal,
   pasteText,
@@ -46,6 +47,8 @@ const state = {
   logs: [],
   lastLogId: 0,
   proxySnippet: '',
+  proxySnippetYAML: '',
+  proxyFormat: 'ini',
 
   // Live traffic rate tracking
   lastSampleAt: 0,
@@ -429,6 +432,7 @@ async function refreshProxySnippet() {
   try {
     const resp = await api('GET', '/api/proxy-config');
     state.proxySnippet = resp.snippet || '';
+    state.proxySnippetYAML = resp.yaml_snippet || '';
   } catch {}
 }
 
@@ -1934,19 +1938,24 @@ function renderProxy() {
   if (!root || !state.config) return;
   const addr = state.status.proxy?.listen_addr || state.config.listen_addr;
   const curlCmd = `curl -Ik --socks5-hostname ${addr} https://your-internal.corp`;
+  const isYAML = state.proxyFormat === 'yaml';
+  const currentSnippet = isYAML ? state.proxySnippetYAML : state.proxySnippet;
 
   root.innerHTML = `
-    <p class="page-desc">复制下方本地代理片段到你的上游代理客户端，即可与虚拟网卡（VIF）及企业组网工具无缝共存。</p>
+    <p class="page-desc">${esc(t('复制下方本地代理片段到你的上游代理客户端，可通过策略组在 Vane 隧道与直连（DIRECT）间即时切换，并与虚拟网卡（VIF）及企业组网工具无缝共存。'))}</p>
 
     <section class="list">
       <div class="code-head">
-        <code style="font-size:11.5px;color:var(--muted)">ini</code>
+        <div class="segs" role="tablist" aria-label="${esc(t('代理配置格式'))}">
+          <button type="button" class="opt ${isYAML ? '' : 'on'}" role="tab" aria-selected="${!isYAML}" data-proxy-fmt="ini">INI</button>
+          <button type="button" class="opt ${isYAML ? 'on' : ''}" role="tab" aria-selected="${isYAML}" data-proxy-fmt="yaml">YAML</button>
+        </div>
         <div class="form-inline" style="gap:6px">
           <button type="button" class="icon" id="snipRefresh" title="刷新配置片段">${ICONS.refresh}</button>
           <button type="button" class="text action sm" id="snipCopy">${ICONS.copy}<span>复制</span></button>
         </div>
       </div>
-      <div class="code-body">${highlightINI(state.proxySnippet)}</div>
+      <div class="code-body" id="snipCodeBody">${isYAML ? highlightYAML(currentSnippet) : highlightINI(currentSnippet)}</div>
     </section>
 
     <section class="guide-grid">
@@ -1973,13 +1982,33 @@ function renderProxy() {
     </section>
   `;
 
+  root.querySelectorAll('[data-proxy-fmt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const fmt = btn.dataset.proxyFmt === 'yaml' ? 'yaml' : 'ini';
+      if (state.proxyFormat === fmt) return;
+      state.proxyFormat = fmt;
+      const yamlNow = fmt === 'yaml';
+      root.querySelectorAll('[data-proxy-fmt]').forEach((b) => {
+        const active = b.dataset.proxyFmt === fmt;
+        b.classList.toggle('on', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      const bodyEl = root.querySelector('#snipCodeBody');
+      if (bodyEl) {
+        const text = yamlNow ? state.proxySnippetYAML : state.proxySnippet;
+        bodyEl.innerHTML = yamlNow ? highlightYAML(text) : highlightINI(text);
+      }
+    });
+  });
+
   root.querySelector('#snipRefresh')?.addEventListener('click', async () => {
     await refreshProxySnippet();
     renderProxy();
     showToast('已刷新代理配置片段', 'ok');
   });
   root.querySelector('#snipCopy')?.addEventListener('click', async () => {
-    if (await copyText(state.proxySnippet)) showToast('已复制代理配置片段到剪贴板', 'ok');
+    const text = state.proxyFormat === 'yaml' ? state.proxySnippetYAML : state.proxySnippet;
+    if (await copyText(text)) showToast('已复制代理配置片段到剪贴板', 'ok');
   });
   root.querySelector('#copyCurl')?.addEventListener('click', async () => {
     if (await copyText(curlCmd)) showToast('已复制验证命令', 'ok');

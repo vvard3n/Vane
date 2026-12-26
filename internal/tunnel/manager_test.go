@@ -606,9 +606,29 @@ func TestManagerRuleSetRoutingAndRefresh(t *testing.T) {
 	}
 
 	snip := mgr.ProxySnippet()
-	wantLine := "RULE-SET, " + rsURL + ", IKEv2-VPN"
-	if !strings.Contains(snip, wantLine) || strings.Contains(snip, wantLine+", no-resolve") {
+	wantLine := "RULE-SET, " + rsURL + ", Vane-Mode"
+	if !strings.Contains(snip, "[Proxy Group]") ||
+		!strings.Contains(snip, "Vane-Mode = select, Vane, DIRECT") ||
+		!strings.Contains(snip, wantLine) ||
+		strings.Contains(snip, wantLine+", no-resolve") {
 		t.Fatalf("unexpected ProxySnippet:\n%s", snip)
+	}
+
+	yamlSnip := mgr.ProxySnippetYAML()
+	for _, want := range []string{
+		"rule-providers:",
+		"type: http",
+		"behavior: classical",
+		`url: "` + rsURL + `"`,
+		"path: ./ruleset/",
+		"- RULE-SET,",
+	} {
+		if !strings.Contains(yamlSnip, want) {
+			t.Fatalf("unexpected ProxySnippetYAML (missing %q):\n%s", want, yamlSnip)
+		}
+	}
+	if strings.Contains(yamlSnip, "RULE-SET,http") {
+		t.Fatalf("YAML rules should reference provider name rather than raw URL:\n%s", yamlSnip)
 	}
 
 	mgr.StartRuleSetAutoRefresh(time.Hour)
@@ -674,5 +694,168 @@ func TestManagerRuleHitsPreserveAndReset(t *testing.T) {
 	st = mgr.Status()
 	if len(st.RuleHits) != 3 || st.RuleHits[0] != 0 || st.RuleHits[1] != 0 || st.RuleHits[2] != 0 {
 		t.Fatalf("expected RuleHits reset to zero, got %v", st.RuleHits)
+	}
+}
+
+func TestManagerProxySnippetDefaults(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-SUFFIX", Value: "disabled.example", Enabled: false},
+	}
+
+	mgr, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	snip := mgr.ProxySnippet()
+	for _, want := range []string{
+		"[Proxy]\nVane = socks5, 127.0.0.1, 0",
+		"[Proxy Group]",
+		"Vane-Mode = select, Vane, DIRECT",
+		"[Rule]",
+		"DOMAIN-SUFFIX, example.internal, Vane-Mode",
+		"IP-CIDR, 10.0.0.0/8, Vane-Mode, no-resolve",
+	} {
+		if !strings.Contains(snip, want) {
+			t.Fatalf("default snippet missing %q:\n%s", want, snip)
+		}
+	}
+	if strings.Contains(snip, `"`) || strings.Contains(snip, "disabled.example") {
+		t.Fatalf("default snippet should not contain quotes or disabled rules:\n%s", snip)
+	}
+
+	// Enabled mixed rules: only enabled emitted, IP-CIDR/IP-CIDR6 carry no-resolve, domain rules do not.
+	next := mgr.Config()
+	next.Rules = []config.Rule{
+		{Type: "DOMAIN", Value: "abc.xyz", Enabled: true},
+		{Type: "DOMAIN-SUFFIX", Value: "corp.internal", Enabled: true},
+		{Type: "IP-CIDR", Value: "10.20.30.40/32", Enabled: true},
+		{Type: "IP-CIDR6", Value: "fd00::/8", Enabled: true},
+		{Type: "DOMAIN", Value: "off.internal", Enabled: false},
+	}
+	if err := mgr.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+
+	snip = mgr.ProxySnippet()
+	for _, want := range []string{
+		"Vane = socks5, 127.0.0.1, 0",
+		"Vane-Mode = select, Vane, DIRECT",
+		"DOMAIN, abc.xyz, Vane-Mode\n",
+		"DOMAIN-SUFFIX, corp.internal, Vane-Mode\n",
+		"IP-CIDR, 10.20.30.40/32, Vane-Mode, no-resolve\n",
+		"IP-CIDR6, fd00::/8, Vane-Mode, no-resolve\n",
+	} {
+		if !strings.Contains(snip, want) {
+			t.Fatalf("custom snippet missing %q:\n%s", want, snip)
+		}
+	}
+	if strings.Contains(snip, `"`) || strings.Contains(snip, "off.internal") ||
+		strings.Contains(snip, "DOMAIN, abc.xyz, Vane-Mode, no-resolve") ||
+		strings.Contains(snip, "DOMAIN-SUFFIX, corp.internal, Vane-Mode, no-resolve") {
+		t.Fatalf("unexpected content in custom snippet:\n%s", snip)
+	}
+}
+
+func TestManagerProxySnippetYAML(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-SUFFIX", Value: "disabled.example", Enabled: false},
+	}
+
+	mgr, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	// 1. Default snippet without enabled rules.
+	yamlSnip := mgr.ProxySnippetYAML()
+	for _, want := range []string{
+		"proxies:\n  - name: Vane\n    type: socks5\n    server: 127.0.0.1\n    port: 0\n    udp: false",
+		"proxy-groups:",
+		"- name: Vane-Mode",
+		"type: select",
+		"- Vane",
+		"- DIRECT",
+		"rules:",
+		"- DOMAIN-SUFFIX,example.internal,Vane-Mode",
+		"- IP-CIDR,10.0.0.0/8,Vane-Mode,no-resolve",
+	} {
+		if !strings.Contains(yamlSnip, want) {
+			t.Fatalf("default YAML snippet missing %q:\n%s", want, yamlSnip)
+		}
+	}
+	if strings.Contains(yamlSnip, "rule-providers:") || strings.Contains(yamlSnip, "disabled.example") {
+		t.Fatalf("unexpected content in default YAML snippet:\n%s", yamlSnip)
+	}
+
+	// 2. Mixed rules with duplicate/non-ASCII RULE-SET comments and query URL.
+	next := mgr.Config()
+	rs1 := "https://example.com/list.yaml?token=abc&v=1"
+	rs2 := "https://example.com/other.list?foo=bar"
+	next.Rules = []config.Rule{
+		{Type: "DOMAIN", Value: "abc.xyz", Enabled: true},
+		{Type: "DOMAIN-SUFFIX", Value: "corp.internal", Enabled: true},
+		{Type: "IP-CIDR", Value: "10.20.30.40/32", Enabled: true},
+		{Type: "IP-CIDR6", Value: "fd00::/8", Enabled: true},
+		{Type: "DOMAIN", Value: "off.internal", Enabled: false},
+		{Type: "RULE-SET", Value: rs1, Comment: "内网集合", Enabled: true},
+		{Type: "RULE-SET", Value: rs1, Comment: "内网集合重复", Enabled: true},
+		{Type: "RULE-SET", Value: rs2, Comment: "公司内网!", Enabled: true},
+	}
+	if err := mgr.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	yamlSnip = mgr.ProxySnippetYAML()
+	for _, want := range []string{
+		"rule-providers:",
+		"  vane-ruleset:\n    type: http\n    behavior: classical\n    url: \"https://example.com/list.yaml?token=abc&v=1\"\n    path: ./ruleset/vane-ruleset.yaml\n    interval: 21600",
+		"  vane-ruleset-2:\n    type: http\n    behavior: classical\n    url: \"https://example.com/other.list?foo=bar\"\n    path: ./ruleset/vane-ruleset-2.yaml\n    interval: 21600",
+		"  - DOMAIN,abc.xyz,Vane-Mode\n",
+		"  - DOMAIN-SUFFIX,corp.internal,Vane-Mode\n",
+		"  - IP-CIDR,10.20.30.40/32,Vane-Mode,no-resolve\n",
+		"  - IP-CIDR6,fd00::/8,Vane-Mode,no-resolve\n",
+		"  - RULE-SET,vane-ruleset,Vane-Mode\n",
+		"  - RULE-SET,vane-ruleset-2,Vane-Mode\n",
+	} {
+		if !strings.Contains(yamlSnip, want) {
+			t.Fatalf("custom YAML snippet missing %q:\n%s", want, yamlSnip)
+		}
+	}
+	if strings.Contains(yamlSnip, "off.internal") ||
+		strings.Contains(yamlSnip, "DOMAIN,abc.xyz,Vane-Mode,no-resolve") ||
+		strings.Contains(yamlSnip, "RULE-SET,http") {
+		t.Fatalf("unexpected content in custom YAML snippet:\n%s", yamlSnip)
+	}
+
+	// 3. IPv6 listen address quotes server field cleanly.
+	cfgPathV6 := filepath.Join(t.TempDir(), "config-v6.json")
+	cfgV6 := config.DefaultConfig()
+	cfgV6.ListenAddr = "[::1]:10808"
+	mgrV6, err := NewManager(cfgPathV6, cfgV6)
+	if err != nil {
+		// Fallback to direct snippet check with config mutation if IPv6 loopback is unavailable.
+		nextV6 := mgr.Config()
+		nextV6.ListenAddr = "[::1]:10808"
+		mgr.mu.Lock()
+		mgr.cfg = nextV6
+		mgr.mu.Unlock()
+		yamlV6 := mgr.ProxySnippetYAML()
+		if !strings.Contains(yamlV6, `server: "::1"`) || !strings.Contains(yamlV6, "port: 10808") {
+			t.Fatalf("expected quoted IPv6 server and port 10808:\n%s", yamlV6)
+		}
+		return
+	}
+	defer mgrV6.Shutdown()
+	yamlV6 := mgrV6.ProxySnippetYAML()
+	if !strings.Contains(yamlV6, `server: "::1"`) || !strings.Contains(yamlV6, "port: 10808") {
+		t.Fatalf("expected quoted IPv6 server and port 10808:\n%s", yamlV6)
 	}
 }

@@ -137,6 +137,32 @@ export function highlightINI(text) {
     .join('\n');
 }
 
+export function highlightYAML(text) {
+  return String(text || '# 正在加载...')
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('#')) return `<span class="tk-com">${esc(line)}</span>`;
+      if (!/^\s/.test(line) && /^[^:\s][^:]*:$/.test(line)) {
+        return `<span class="tk-sec">${esc(line)}</span>`;
+      }
+      const kv = line.match(/^(\s*)(-\s+)?([^:\s][^:]*)(:)(\s.*)?$/);
+      if (kv) {
+        const [, indent, dash, key, colon, val = ''] = kv;
+        const dashHTML = dash ? `<span class="tk-com">${esc(dash)}</span>` : '';
+        return `${esc(indent)}${dashHTML}<span class="tk-key">${esc(key)}</span><span class="tk-com">${esc(colon)}</span><span class="tk-val">${esc(val)}</span>`;
+      }
+      const item = line.match(/^(\s*)(-\s+)(.+)$/);
+      if (item) {
+        const [, indent, dash, val] = item;
+        return `${esc(indent)}<span class="tk-com">${esc(dash)}</span><span class="tk-val">${esc(val)}</span>`;
+      }
+      return esc(line);
+    })
+    .join('\n');
+}
+
 function quoteFontFamily(name) {
   return '"' + String(name).replace(/[\\"\x00-\x1f\x7f]/g, (c) => '\\' + c.charCodeAt(0).toString(16) + ' ') + '"';
 }

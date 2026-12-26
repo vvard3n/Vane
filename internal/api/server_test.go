@@ -68,15 +68,35 @@ func TestControlAPI(t *testing.T) {
 		t.Fatalf("expected 200 GET /api/proxy-config, got %d", rec.Code)
 	}
 	var snip struct {
-		Snippet string `json:"snippet"`
+		Snippet     string `json:"snippet"`
+		YAMLSnippet string `json:"yaml_snippet"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &snip); err != nil {
 		t.Fatalf("decode proxy snippet: %v", err)
 	}
-	if !strings.Contains(snip.Snippet, "IKEv2-VPN = socks5, 127.0.0.1, 10899") ||
-		!strings.Contains(snip.Snippet, "DOMAIN-SUFFIX, corp.example.com, IKEv2-VPN") ||
-		!strings.Contains(snip.Snippet, "IP-CIDR, 10.99.0.0/16, IKEv2-VPN, no-resolve") {
+	if !strings.Contains(snip.Snippet, "Vane = socks5, 127.0.0.1, 10899") ||
+		!strings.Contains(snip.Snippet, "[Proxy Group]") ||
+		!strings.Contains(snip.Snippet, "Vane-Mode = select, Vane, DIRECT") ||
+		!strings.Contains(snip.Snippet, "DOMAIN-SUFFIX, corp.example.com, Vane-Mode") ||
+		!strings.Contains(snip.Snippet, "IP-CIDR, 10.99.0.0/16, Vane-Mode, no-resolve") {
 		t.Fatalf("unexpected proxy snippet:\n%s", snip.Snippet)
+	}
+	for _, want := range []string{
+		"proxies:",
+		"name: Vane",
+		"type: socks5",
+		"server: 127.0.0.1",
+		"port: 10899",
+		"udp: false",
+		"proxy-groups:",
+		"name: Vane-Mode",
+		"type: select",
+		"- DOMAIN-SUFFIX,corp.example.com,Vane-Mode",
+		"- IP-CIDR,10.99.0.0/16,Vane-Mode,no-resolve",
+	} {
+		if !strings.Contains(snip.YAMLSnippet, want) {
+			t.Fatalf("unexpected yaml proxy snippet (missing %q):\n%s", want, snip.YAMLSnippet)
+		}
 	}
 
 	// 4. Multi-profile save, activate, and quick password update

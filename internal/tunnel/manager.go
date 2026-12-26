@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1150,7 +1151,7 @@ func (m *Manager) Status() StatusSnapshot {
 	return st
 }
 
-// ProxySnippet returns ready-to-paste [Proxy] and [Rule] configuration for upstream proxy clients.
+// ProxySnippet returns ready-to-paste [Proxy], [Proxy Group], and [Rule] configuration for upstream proxy clients.
 func (m *Manager) ProxySnippet() string {
 	m.mu.RLock()
 	cfg := m.cfg
@@ -1164,7 +1165,10 @@ func (m *Manager) ProxySnippet() string {
 
 	var sb strings.Builder
 	sb.WriteString("[Proxy]\n")
-	sb.WriteString(fmt.Sprintf("IKEv2-VPN = socks5, %s, %s\n\n", host, port))
+	sb.WriteString(fmt.Sprintf("Vane = socks5, %s, %s\n\n", host, port))
+	sb.WriteString("[Proxy Group]\n")
+	sb.WriteString("# 在上游代理客户端切换 Vane / DIRECT，即可在隧道内网与公网直连间即时切换，无需修改规则\n")
+	sb.WriteString("Vane-Mode = select, Vane, DIRECT\n\n")
 	sb.WriteString("[Rule]\n")
 	hasEnabledRule := false
 	for _, r := range cfg.Rules {
@@ -1175,17 +1179,141 @@ func (m *Manager) ProxySnippet() string {
 		typ := strings.ToUpper(strings.TrimSpace(r.Type))
 		val := strings.TrimSpace(r.Value)
 		if typ == "IP-CIDR" || typ == "IP-CIDR6" {
-			sb.WriteString(fmt.Sprintf("%s, %s, IKEv2-VPN, no-resolve\n", typ, val))
+			sb.WriteString(fmt.Sprintf("%s, %s, Vane-Mode, no-resolve\n", typ, val))
 		} else {
-			sb.WriteString(fmt.Sprintf("%s, %s, IKEv2-VPN\n", typ, val))
+			sb.WriteString(fmt.Sprintf("%s, %s, Vane-Mode\n", typ, val))
 		}
 	}
 	if !hasEnabledRule {
 		sb.WriteString("# 在「规则」页添加规则后，这里会自动生成对应的上游代理规则片段\n")
-		sb.WriteString("DOMAIN-SUFFIX, example.internal, IKEv2-VPN\n")
-		sb.WriteString("IP-CIDR, 10.0.0.0/8, IKEv2-VPN, no-resolve\n")
+		sb.WriteString("DOMAIN-SUFFIX, example.internal, Vane-Mode\n")
+		sb.WriteString("IP-CIDR, 10.0.0.0/8, Vane-Mode, no-resolve\n")
 	}
 	return sb.String()
+}
+
+// ProxySnippetYAML returns ready-to-paste YAML configuration with a selectable Vane-Mode group.
+func (m *Manager) ProxySnippetYAML() string {
+	m.mu.RLock()
+	cfg := m.cfg
+	m.mu.RUnlock()
+
+	host, portStr, err := net.SplitHostPort(cfg.ListenAddr)
+	portNum := 10808
+	if err != nil {
+		host = "127.0.0.1"
+	} else if p, perr := strconv.Atoi(portStr); perr == nil && p >= 0 {
+		portNum = p
+	}
+	serverVal := host
+	if strings.Contains(host, ":") {
+		serverVal = strconv.Quote(host)
+	}
+
+	type yamlProvider struct {
+		name string
+		url  string
+	}
+	var providers []yamlProvider
+	providerByURL := make(map[string]string)
+	usedNames := make(map[string]bool)
+	var ruleLines []string
+
+	for _, r := range cfg.Rules {
+		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			continue
+		}
+		typ := strings.ToUpper(strings.TrimSpace(r.Type))
+		val := strings.TrimSpace(r.Value)
+		switch typ {
+		case "RULE-SET":
+			name, ok := providerByURL[val]
+			if !ok {
+				name = yamlRuleProviderName(val, r.Comment, usedNames)
+				providerByURL[val] = name
+				providers = append(providers, yamlProvider{name: name, url: val})
+			}
+			ruleLines = append(ruleLines, fmt.Sprintf("  - RULE-SET,%s,Vane-Mode\n", name))
+		case "IP-CIDR", "IP-CIDR6":
+			ruleLines = append(ruleLines, fmt.Sprintf("  - %s,%s,Vane-Mode,no-resolve\n", typ, val))
+		default:
+			ruleLines = append(ruleLines, fmt.Sprintf("  - %s,%s,Vane-Mode\n", typ, val))
+		}
+	}
+
+	var sb strings.Builder
+	sb.WriteString("proxies:\n")
+	sb.WriteString("  - name: Vane\n")
+	sb.WriteString("    type: socks5\n")
+	sb.WriteString(fmt.Sprintf("    server: %s\n", serverVal))
+	sb.WriteString(fmt.Sprintf("    port: %d\n", portNum))
+	sb.WriteString("    udp: false\n\n")
+
+	sb.WriteString("proxy-groups:\n")
+	sb.WriteString("  # 在上游代理客户端切换 Vane / DIRECT，即可在隧道内网与公网直连间即时切换，无需修改规则\n")
+	sb.WriteString("  - name: Vane-Mode\n")
+	sb.WriteString("    type: select\n")
+	sb.WriteString("    proxies:\n")
+	sb.WriteString("      - Vane\n")
+	sb.WriteString("      - DIRECT\n\n")
+
+	if len(providers) > 0 {
+		sb.WriteString("rule-providers:\n")
+		for _, p := range providers {
+			sb.WriteString(fmt.Sprintf("  %s:\n", p.name))
+			sb.WriteString("    type: http\n")
+			sb.WriteString("    behavior: classical\n")
+			sb.WriteString(fmt.Sprintf("    url: %s\n", strconv.Quote(p.url)))
+			sb.WriteString(fmt.Sprintf("    path: ./ruleset/%s.yaml\n", p.name))
+			sb.WriteString("    interval: 21600\n")
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("rules:\n")
+	if len(ruleLines) == 0 {
+		sb.WriteString("  # 在「规则」页添加规则后，这里会自动生成对应的上游代理规则片段\n")
+		sb.WriteString("  - DOMAIN-SUFFIX,example.internal,Vane-Mode\n")
+		sb.WriteString("  - IP-CIDR,10.0.0.0/8,Vane-Mode,no-resolve\n")
+	} else {
+		for _, line := range ruleLines {
+			sb.WriteString(line)
+		}
+	}
+	return sb.String()
+}
+
+func yamlRuleProviderName(rawURL, comment string, used map[string]bool) string {
+	label := rules.RuleSetLabel(rawURL, comment)
+	lower := strings.ToLower(label)
+	for _, ext := range []string{".yaml", ".yml", ".list", ".txt", ".conf"} {
+		if strings.HasSuffix(lower, ext) {
+			label = label[:len(label)-len(ext)]
+			break
+		}
+	}
+	var sb strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(label) {
+		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if isAlnum || r == '_' {
+			sb.WriteRune(r)
+			prevDash = false
+		} else if !prevDash {
+			sb.WriteByte('-')
+			prevDash = true
+		}
+	}
+	base := strings.Trim(sb.String(), "-")
+	if base == "" {
+		base = "vane-ruleset"
+	}
+	name := base
+	for i := 2; used[name]; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	used[name] = true
+	return name
 }
 
 // --- proxy.Router implementation ---

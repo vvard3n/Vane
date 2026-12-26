@@ -243,7 +243,8 @@ const EN_DICT = {
   '请输入合法的 http/https 规则集 URL': 'Enter a valid http/https rule-set URL',
 
   // Proxy Config view
-  '复制下方本地代理片段到你的上游代理客户端，即可与虚拟网卡（VIF）及企业组网工具无缝共存。': 'Copy this snippet into your upstream proxy client to coexist smoothly with virtual adapters (VIF) and enterprise mesh VPNs.',
+  '复制下方本地代理片段到你的上游代理客户端，可通过策略组在 Vane 隧道与直连（DIRECT）间即时切换，并与虚拟网卡（VIF）及企业组网工具无缝共存。': 'Copy this snippet into your upstream proxy client to switch between the Vane tunnel and DIRECT via a policy group while coexisting smoothly with virtual adapters (VIF) and enterprise mesh VPNs.',
+  '代理配置格式': 'Proxy config format',
   '刷新配置片段': 'Refresh snippet',
   '零路由冲突': 'Zero routing conflicts',
   '自动走隧道内网 DNS': 'In-tunnel DNS resolution',
