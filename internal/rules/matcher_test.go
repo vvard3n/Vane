@@ -78,7 +78,34 @@ func TestMatcherFirstMatchWinsAndPolicy(t *testing.T) {
 
 	// Nil matcher returns false.
 	var nilMatcher *Matcher
-	if _, ok := nilMatcher.Match("example.com"); ok {
-		t.Fatalf("expected nil matcher to return false")
+	if res, ok := nilMatcher.Match("example.com"); ok || res.RuleIndex != -1 {
+		t.Fatalf("expected nil matcher to return false and RuleIndex=-1, got ok=%v res=%+v", ok, res)
+	}
+}
+
+func TestMatcherRuleIndexPreservesOriginalSliceIndex(t *testing.T) {
+	m, warns := Compile([]config.Rule{
+		{Type: "DOMAIN", Value: "disabled.example", Enabled: false},   // 0
+		{Type: "IP-CIDR", Value: "not-a-cidr", Enabled: true},         // 1 (invalid)
+		{Type: "DOMAIN-KEYWORD", Value: "alpha", Enabled: true},       // 2
+		{Type: "UNKNOWN", Value: "ignored", Enabled: true},            // 3 (invalid)
+		{Type: "IP-CIDR", Value: "10.99.0.0/16", Enabled: true},       // 4
+		{Type: "DOMAIN-SUFFIX", Value: "corp.example", Enabled: true}, // 5
+	})
+	if len(warns) != 2 {
+		t.Fatalf("expected 2 warnings, got %v", warns)
+	}
+
+	if res, ok := m.Match("alpha.test"); !ok || res.RuleIndex != 2 {
+		t.Fatalf("expected alpha.test -> RuleIndex=2, got ok=%v res=%+v", ok, res)
+	}
+	if res, ok := m.Match("10.99.1.2"); !ok || res.RuleIndex != 4 {
+		t.Fatalf("expected 10.99.1.2 -> RuleIndex=4, got ok=%v res=%+v", ok, res)
+	}
+	if res, ok := m.Match("a.corp.example"); !ok || res.RuleIndex != 5 {
+		t.Fatalf("expected a.corp.example -> RuleIndex=5, got ok=%v res=%+v", ok, res)
+	}
+	if res, ok := m.Match("unmatched.example"); ok || res.RuleIndex != -1 {
+		t.Fatalf("expected unmatched.example -> ok=false RuleIndex=-1, got ok=%v res=%+v", ok, res)
 	}
 }

@@ -19,6 +19,7 @@ const (
 )
 
 type entry struct {
+	index   int
 	kind    ruleKind
 	value   string
 	label   string
@@ -29,8 +30,9 @@ type entry struct {
 
 // Result describes a matched rule and its configured target policy (profile ID, or "" for default).
 type Result struct {
-	Rule   string
-	Policy string
+	Rule      string
+	Policy    string
+	RuleIndex int
 }
 
 // Matcher evaluates whether a target host (domain or IP) matches the VPN split rules
@@ -50,7 +52,7 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 	m := &Matcher{}
 	var warnings []string
 
-	for _, r := range list {
+	for i, r := range list {
 		if !r.Enabled {
 			continue
 		}
@@ -65,17 +67,17 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 		case "DOMAIN":
 			d := normalizeDomain(val)
 			if d != "" {
-				m.entries = append(m.entries, entry{kind: kindDomain, value: d, policy: policy})
+				m.entries = append(m.entries, entry{index: i, kind: kindDomain, value: d, policy: policy})
 			}
 		case "DOMAIN-SUFFIX":
 			s := strings.TrimPrefix(normalizeDomain(val), ".")
 			if s != "" {
-				m.entries = append(m.entries, entry{kind: kindSuffix, value: s, policy: policy})
+				m.entries = append(m.entries, entry{index: i, kind: kindSuffix, value: s, policy: policy})
 			}
 		case "DOMAIN-KEYWORD":
 			kw := strings.ToLower(val)
 			if kw != "" {
-				m.entries = append(m.entries, entry{kind: kindKeyword, value: kw, policy: policy})
+				m.entries = append(m.entries, entry{index: i, kind: kindKeyword, value: kw, policy: policy})
 			}
 		case "IP-CIDR", "IP-CIDR6":
 			if !strings.Contains(val, "/") {
@@ -85,6 +87,7 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 						bits = 128
 					}
 					m.entries = append(m.entries, entry{
+						index:  i,
 						kind:   kindCIDR,
 						prefix: netip.PrefixFrom(addr.Unmap(), bits),
 						policy: policy,
@@ -98,6 +101,7 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 				continue
 			}
 			m.entries = append(m.entries, entry{
+				index:  i,
 				kind:   kindCIDR,
 				prefix: pfx.Masked(),
 				policy: policy,
@@ -117,6 +121,7 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 				continue
 			}
 			m.entries = append(m.entries, entry{
+				index:   i,
 				kind:    kindRuleSet,
 				value:   validated,
 				label:   RuleSetLabel(validated, r.Comment),
@@ -133,11 +138,11 @@ func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []
 // Match returns the first matching rule result and true if host should route through VPN.
 func (m *Matcher) Match(host string) (Result, bool) {
 	if m == nil {
-		return Result{}, false
+		return Result{RuleIndex: -1}, false
 	}
 	h := strings.TrimSpace(host)
 	if h == "" {
-		return Result{}, false
+		return Result{RuleIndex: -1}, false
 	}
 
 	// Check IP literal against CIDR and RULE-SET entries only, preserving rule order.
@@ -147,15 +152,15 @@ func (m *Matcher) Match(host string) (Result, bool) {
 			switch e.kind {
 			case kindCIDR:
 				if e.prefix.Contains(addr) {
-					return Result{Rule: "IP-CIDR:" + e.prefix.String(), Policy: e.policy}, true
+					return Result{Rule: "IP-CIDR:" + e.prefix.String(), Policy: e.policy, RuleIndex: e.index}, true
 				}
 			case kindRuleSet:
 				if sub, ok := e.ruleSet.MatchIP(addr); ok {
-					return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy}, true
+					return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy, RuleIndex: e.index}, true
 				}
 			}
 		}
-		return Result{}, false
+		return Result{RuleIndex: -1}, false
 	}
 
 	d := normalizeDomain(h)
@@ -163,23 +168,23 @@ func (m *Matcher) Match(host string) (Result, bool) {
 		switch e.kind {
 		case kindDomain:
 			if d == e.value {
-				return Result{Rule: "DOMAIN:" + e.value, Policy: e.policy}, true
+				return Result{Rule: "DOMAIN:" + e.value, Policy: e.policy, RuleIndex: e.index}, true
 			}
 		case kindSuffix:
 			if d == e.value || strings.HasSuffix(d, "."+e.value) {
-				return Result{Rule: "DOMAIN-SUFFIX:" + e.value, Policy: e.policy}, true
+				return Result{Rule: "DOMAIN-SUFFIX:" + e.value, Policy: e.policy, RuleIndex: e.index}, true
 			}
 		case kindKeyword:
 			if strings.Contains(d, e.value) {
-				return Result{Rule: "DOMAIN-KEYWORD:" + e.value, Policy: e.policy}, true
+				return Result{Rule: "DOMAIN-KEYWORD:" + e.value, Policy: e.policy, RuleIndex: e.index}, true
 			}
 		case kindRuleSet:
 			if sub, ok := e.ruleSet.MatchHost(d); ok {
-				return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy}, true
+				return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy, RuleIndex: e.index}, true
 			}
 		}
 	}
-	return Result{}, false
+	return Result{RuleIndex: -1}, false
 }
 
 func normalizeDomain(s string) string {

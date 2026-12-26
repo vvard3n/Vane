@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vane/internal/config"
@@ -109,6 +110,7 @@ type StatusSnapshot struct {
 	SystemProxyError  string             `json:"system_proxy_error,omitempty"`
 	Connections       []ConnectionStatus `json:"connections"`
 	Proxy             proxy.Stats        `json:"proxy"`
+	RuleHits          []uint64           `json:"rule_hits,omitempty"`
 }
 
 // LogBuffer captures slog records in a thread-safe ring buffer.
@@ -224,6 +226,8 @@ type Manager struct {
 	mu           sync.RWMutex
 	cfg          config.Config
 	matcher      *rules.Matcher
+	ruleHitKeys  []string
+	ruleHits     []*atomic.Uint64
 	ruleSets     *rules.RuleSetStore
 	sessions     map[string]*session
 	nextGen      uint64
@@ -459,7 +463,33 @@ func (m *Manager) UpdatePassword(profileID, password string, reconnect bool) err
 	return nil
 }
 
+func ruleHitKey(r config.Rule) string {
+	return strings.ToUpper(strings.TrimSpace(r.Type)) + "\x00" + strings.TrimSpace(r.Value)
+}
+
 func (m *Manager) recompileRulesLocked() {
+	prev := make(map[string][]uint64, len(m.ruleHitKeys))
+	for i, k := range m.ruleHitKeys {
+		if i < len(m.ruleHits) && m.ruleHits[i] != nil {
+			prev[k] = append(prev[k], m.ruleHits[i].Load())
+		}
+	}
+
+	newKeys := make([]string, len(m.cfg.Rules))
+	newHits := make([]*atomic.Uint64, len(m.cfg.Rules))
+	for i, r := range m.cfg.Rules {
+		k := ruleHitKey(r)
+		c := &atomic.Uint64{}
+		if q := prev[k]; len(q) > 0 {
+			c.Store(q[0])
+			prev[k] = q[1:]
+		}
+		newKeys[i] = k
+		newHits[i] = c
+	}
+	m.ruleHitKeys = newKeys
+	m.ruleHits = newHits
+
 	var sets map[string]*rules.RuleSet
 	if m.ruleSets != nil {
 		sets = m.ruleSets.Snapshot()
@@ -855,6 +885,18 @@ func (m *Manager) ResetStats() {
 	m.proxySrv.ResetStats()
 }
 
+// ResetRuleHits clears all per-rule match hit counters.
+func (m *Manager) ResetRuleHits() {
+	m.mu.RLock()
+	hits := m.ruleHits
+	m.mu.RUnlock()
+	for _, c := range hits {
+		if c != nil {
+			c.Store(0)
+		}
+	}
+}
+
 // Shutdown cleanly stops background refreshes, all tunnels, restores system proxy, and stops the proxy server.
 func (m *Manager) Shutdown() {
 	m.bgMu.Lock()
@@ -1024,6 +1066,13 @@ func (m *Manager) Status() StatusSnapshot {
 		proto = defSess.proto
 	}
 
+	ruleHits := make([]uint64, len(m.ruleHits))
+	for i, c := range m.ruleHits {
+		if c != nil {
+			ruleHits[i] = c.Load()
+		}
+	}
+
 	st := StatusSnapshot{
 		State:             aggState,
 		LastError:         aggErr,
@@ -1036,6 +1085,7 @@ func (m *Manager) Status() StatusSnapshot {
 		OutboundInterface: m.cfg.OutboundInterface,
 		Connections:       conns,
 		Proxy:             m.proxySrv.Stats(),
+		RuleHits:          ruleHits,
 	}
 	if m.sysProxy != nil {
 		st.SystemProxyActive, st.SystemProxyError = m.sysProxy.State()
@@ -1155,7 +1205,11 @@ func (m *Manager) Decide(host string) proxy.RouteDecision {
 	m.mu.RLock()
 	mode := m.cfg.RoutingMode
 	matcher := m.matcher
+	hits := m.ruleHits
 	res, matched := matcher.Match(host)
+	if matched && res.RuleIndex >= 0 && res.RuleIndex < len(hits) && hits[res.RuleIndex] != nil {
+		hits[res.RuleIndex].Add(1)
+	}
 	var defID, defName, targetID, targetName string
 	if matched {
 		targetID, targetName = m.resolveProfileLocked(res.Policy)

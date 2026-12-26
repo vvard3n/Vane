@@ -2,6 +2,9 @@ import {
   ACCENTS,
   ICONS,
   applyThemeAndPrefs,
+  bindHelpPopover,
+  buildTerminalProxyCommand,
+  closeHelpPopover,
   closeMenus,
   closeModal,
   copyText,
@@ -18,7 +21,7 @@ import {
   splitBytes,
   splitRate,
 } from './ui.js';
-import { setLang, t } from './i18n.js';
+import { currentLang, setLang, t } from './i18n.js';
 
 const params = new URLSearchParams(window.location.search);
 const isPanel = params.get('mode') === 'panel';
@@ -57,6 +60,7 @@ const state = {
   trafficTab: 'domains',
   activityConnsExpanded: false,
   panelConnsExpanded: false,
+  profileDetailCrumb: '',
   ruleSearch: '',
   ruleShowAdd: false,
   ruleSelectedIdx: -1,
@@ -73,7 +77,10 @@ const state = {
   logLevel: 'ALL',
   logAutoScroll: true,
 
-  // Tray panel inline quick password state
+  // Tray panel inline quick password & tab state
+  panelTab: 'connection',
+  panelUsageMetric: 'down',
+  panelLogLevel: 'ALL',
   panelShowPwd: false,
   panelPwdVal: '',
   panelPwdPlain: false,
@@ -90,6 +97,7 @@ const state = {
 };
 
 let pollTimer = null;
+let activeProfileDetailSync = null;
 
 // ---- API Helpers ----
 
@@ -353,6 +361,43 @@ async function setRoutingMode(mode) {
       ? '已切换为内置规则分流（R）'
       : '已切换为外部代理分流（E）';
   await saveConfig(state.config, { notice });
+}
+
+function renderRoutingModeHelpHTML() {
+  const cur = state.config?.routing_mode || 'vpn_only';
+  const items = [
+    {
+      value: 'vpn_only',
+      key: 'E',
+      name: t('外部代理分流'),
+      desc: t('不修改系统代理；进入本地端口的流量命中规则走对应连接，其余走默认连接，适合配合上游本地代理客户端分流。'),
+    },
+    {
+      value: 'split_rules',
+      key: 'R',
+      name: t('内置规则分流'),
+      desc: t('连接隧道后自动接管系统代理；命中规则走对应连接，其余直连；断开、切回外部分流或退出时自动还原。'),
+    },
+    {
+      value: 'global',
+      key: 'G',
+      name: t('全局模式'),
+      desc: t('连接隧道后自动接管系统代理；命中规则走对应连接，其余全部走默认连接；断开、切回外部分流或退出时自动还原。'),
+    },
+  ];
+  return items
+    .map((item) => {
+      const isCur = item.value === cur;
+      return `<div class="help-mode-item${isCur ? ' cur' : ''}">
+        <div class="help-mode-head">
+          <span class="help-mode-name">${esc(item.name)}</span>
+          <span class="help-mode-key">${esc(item.key)}</span>
+          ${isCur ? `<span class="help-mode-cur">${esc(t('当前'))}</span>` : ''}
+        </div>
+        <p class="help-mode-desc">${esc(item.desc)}</p>
+      </div>`;
+    })
+    .join('');
 }
 
 async function resetStats() {
@@ -650,6 +695,10 @@ function updateCrumb() {
     return;
   }
   const meta = VIEWS[state.view] || VIEWS.activity;
+  if (state.view === 'connection' && state.profileDetailCrumb) {
+    crumb.innerHTML = `<span>${esc(t(meta.group))}</span><i>/</i><span>${esc(t(meta.title))}</span><i>/</i><b>${esc(state.profileDetailCrumb)}</b>`;
+    return;
+  }
   crumb.innerHTML = `<span>${esc(t(meta.group))}</span><i>/</i><b>${esc(t(meta.title))}</b>`;
 }
 
@@ -689,6 +738,7 @@ function navigate(view) {
     state.settingsMenuOpen = true;
   }
   state.view = view;
+  closeModal();
   closeMenus();
 
   document.querySelectorAll('#nav button[data-view]').forEach((btn) => {
@@ -734,12 +784,14 @@ function schedulePoll() {
     if (!isPanel && state.view === 'logs') {
       if (await refreshLogs()) renderLogs();
     } else if (isPanel) {
+      if (state.panelTab === 'logs') await refreshLogs();
       renderPanel();
     } else {
       updateSidebarGateway();
       if (state.view === 'activity') renderActivity();
       else if (state.view === 'connection') renderConnection();
       else if (state.view === 'rules') renderRulesHeaderProbe();
+      if (activeProfileDetailSync) activeProfileDetailSync();
     }
   }, 1000);
 }
@@ -756,7 +808,7 @@ window.ikev2WindowVisibility = async (visible) => {
   if (state.visible) {
     await loadConfig();
     await Promise.all([refreshStatus(), refreshRuleSetStatuses()]);
-    if (!isPanel && state.view === 'logs') await refreshLogs();
+    if ((!isPanel && state.view === 'logs') || (isPanel && state.panelTab === 'logs')) await refreshLogs();
     render();
     schedulePoll();
   } else {
@@ -797,6 +849,7 @@ function render() {
   else if (state.view === 'proxy') renderProxy();
   else if (state.view === 'logs') renderLogs();
   else if (state.view === 'settings') renderSettings();
+  if (activeProfileDetailSync) activeProfileDetailSync();
 }
 
 // 1. Activity View (Magpie Gateway Card + 4-Col KPI Strip + Rate Charts + Traffic Stat List)
@@ -1157,12 +1210,21 @@ function renderActivity() {
   });
   root.querySelector('#actManageConns')?.addEventListener('click', () => navigate('connection'));
   root.querySelector('#actCopyProxy')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     if (await copyText(listenAddr)) {
-      const btn = e.currentTarget;
-      btn.innerHTML = ICONS.check;
-      btn.style.color = 'var(--green)';
-      showToast(`已复制 ${listenAddr}`, 'ok');
-      setTimeout(() => { btn.innerHTML = ICONS.copy; btn.style.color = ''; }, 1400);
+      if (btn?.isConnected) {
+        btn.innerHTML = ICONS.check;
+        btn.style.color = 'var(--green)';
+        setTimeout(() => {
+          if (btn.isConnected) {
+            btn.innerHTML = ICONS.copy;
+            btn.style.color = '';
+          }
+        }, 1400);
+      }
+      showToast(t('已复制 {addr}', { addr: listenAddr }), 'ok');
+    } else {
+      showToast(t('复制失败'), 'err');
     }
   });
   root.querySelectorAll('.gw-conn-row[data-pid]').forEach((row) => {
@@ -1239,7 +1301,7 @@ function renderConnection() {
                 subParts.push(ifaceLabel(p.outbound_interface));
                 if (liveConn && cs.local_ip) subParts.push(cs.local_ip);
                 const tileCls = liveConn ? 'green' : liveDial ? 'amber' : liveErr ? 'red' : '';
-                return `<div class="row" data-pid="${esc(p.id)}">
+                return `<div class="row conn-row" data-pid="${esc(p.id)}" tabindex="0">
                   <div class="ic-tile ${tileCls}">
                     ${liveConn ? ICONS.shieldCheck : ICONS.shield}
                   </div>
@@ -1265,13 +1327,11 @@ function renderConnection() {
                   <div class="profile-acts">
                     ${
                       supportsPwd
-                        ? `<button type="button" class="text action icon-only" data-act="pwd" title="快速更新此配置密码">${ICONS.key}</button>`
+                        ? `<button type="button" class="text action icon-only" data-act="pwd" title="${esc(t('快速更新此配置密码'))}">${ICONS.key}</button>`
                         : ''
                     }
-                    <button type="button" class="text action icon-only" data-act="edit" title="编辑配置">${ICONS.edit}</button>
-                    <button type="button" class="text action icon-only" data-act="dup" title="复制配置">${ICONS.copy}</button>
-                    <button type="button" class="text ${profiles.length > 1 ? 'danger' : 'action'} icon-only" data-act="del" title="${profiles.length > 1 ? '删除配置' : '至少保留一个配置'}" ${profiles.length <= 1 ? 'disabled' : ''}>${ICONS.trash}</button>
-                    <button type="button" class="lib-switch${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="连接开关" ${state.busy ? 'disabled' : ''}><i></i></button>
+                    <button type="button" class="lib-switch${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(t('连接开关'))}" ${state.busy ? 'disabled' : ''}><i></i></button>
+                    <span class="row-chev" aria-hidden="true">${ICONS.chevRight}</span>
                   </div>
                 </div>`;
               })
@@ -1310,36 +1370,76 @@ function renderConnection() {
     const pid = row.dataset.pid;
     const p = profiles.find((x) => x.id === pid);
     if (!p) return;
-    row.querySelector('[data-act="switch"]')?.addEventListener('click', () => {
+    const openDetail = () => openProfileEditorModal({ ...p }, false);
+    row.querySelector('[data-act="switch"]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       const on = isProfileLive(pid);
       setProfileConnected(pid, !on);
     });
-    row.querySelector('[data-act="pwd"]')?.addEventListener('click', () => openQuickPasswordModal(pid));
-    row.querySelector('[data-act="edit"]')?.addEventListener('click', () => openProfileEditorModal({ ...p }, false));
-    row.querySelector('[data-act="dup"]')?.addEventListener('click', async () => {
-      const next = structuredClone(state.config);
-      next.profiles.push({
-        ...p,
-        id: `p-${Math.random().toString(16).slice(2, 10)}`,
-        name: `${p.name} 副本`,
-        enabled: false,
-      });
-      await saveConfig(next, { notice: `已复制配置「${p.name} 副本」` });
+    row.querySelector('[data-act="pwd"]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openQuickPasswordModal(pid);
     });
-    row.querySelector('[data-act="del"]')?.addEventListener('click', async () => {
-      if (profiles.length <= 1) return;
-      const next = structuredClone(state.config);
-      const wasActive = next.active_profile_id === pid;
-      next.profiles = next.profiles.filter((x) => x.id !== pid);
-      if (wasActive) {
-        next.active_profile_id = next.profiles[0]?.id || '';
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('button, a, input')) return;
+      if (window.getSelection?.().toString().trim()) return;
+      openDetail();
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openDetail();
       }
-      await saveConfig(next, { notice: `已删除配置「${p.name}」` });
     });
   });
 }
 
 // 3. Rules View
+let ruleSaveChain = Promise.resolve();
+
+function persistRules(notice, { syncRuleSets = false } = {}) {
+  const run = async () => {
+    const ok = await saveConfig(state.config, { notice });
+    if (!ok) {
+      await loadConfig();
+      if (state.view === 'rules') renderRules();
+      return false;
+    }
+    if (syncRuleSets) {
+      await refreshRuleSetStatuses();
+      const hasMissingRS = (state.config.rules || []).some((r) => {
+        if (!r.enabled || String(r.type || '').toUpperCase() !== 'RULE-SET') return false;
+        const st = state.ruleSets[r.value];
+        return !st || !st.updated_at;
+      });
+      if (hasMissingRS) {
+        await refreshRuleSets('', false);
+      } else if (state.view === 'rules') {
+        renderRules();
+      }
+    }
+    return true;
+  };
+  ruleSaveChain = ruleSaveChain.then(run, run);
+  return ruleSaveChain;
+}
+
+function renderRulesHits() {
+  const root = document.getElementById('view-rules');
+  if (!root) return;
+  const hits = state.status?.rule_hits || [];
+  root.querySelectorAll('.rule-row').forEach((row) => {
+    const idx = Number(row.dataset.ridx);
+    const el = row.querySelector('[data-role="hits"]');
+    if (!el) return;
+    const count = Number(hits[idx] || 0);
+    const txt = String(count);
+    if (el.textContent !== txt) el.textContent = txt;
+    el.classList.toggle('nonzero', count > 0);
+  });
+}
+
 function renderRules() {
   const root = document.getElementById('view-rules');
   if (!root || !state.config) return;
@@ -1355,13 +1455,7 @@ function renderRules() {
   const selectedVisible = state.ruleSelectedIdx >= 0 && filtered.some(({ idx }) => idx === state.ruleSelectedIdx);
 
   const isSplit = state.config.routing_mode === 'split_rules';
-  const isGlobal = state.config.routing_mode === 'global';
   const st = state.status;
-  const modeHint = isGlobal
-    ? '当前为「全局模式（G）」：连接隧道后自动接管系统代理，命中规则走对应连接，其余流量全部走默认连接；断开隧道、切回外部分流或退出时自动还原原系统代理。'
-    : isSplit
-    ? '当前为「内置规则（R）」：连接隧道后自动接管系统代理，命中规则走对应连接，其余直连；断开隧道、切回外部分流或退出时自动还原原系统代理。'
-    : '当前为「外部代理分流（E）」：不修改系统代理，进入本地端口的流量命中规则走对应连接、其余走默认连接，适合配合上游本地代理客户端分流。';
   const sysBadge = st.system_proxy_active
     ? '<span class="badge green">系统代理已接管</span>'
     : st.system_proxy_error
@@ -1378,9 +1472,10 @@ function renderRules() {
     ? 'https://... 或直接粘贴 RULE-SET,https://...,"名称"'
     : '域名、CIDR，或直接粘贴 RULE-SET,https://...,"名称"';
 
+  closeHelpPopover();
   root.innerHTML = `
     <div class="row-head">
-      <span class="page-desc">规则按从上至下顺序匹配，保存后即时热生效，无需重连隧道。</span>
+      <span class="page-desc">${esc(t('规则按从上至下顺序匹配，修改后即时热生效，无需重连隧道。'))}</span>
       <div class="form-inline" style="gap:8px">
         <input type="search" class="sess-filter" id="ruleSearch" placeholder="搜索规则..." value="${esc(state.ruleSearch)}">
       </div>
@@ -1390,16 +1485,18 @@ function renderRules() {
       <div class="mode-box">
         <div class="mode-box-head">
           <div class="form-inline" style="gap:8px">
-            <span class="mode-box-title">分流工作模式</span>
+            <span class="mode-title-group">
+              <span class="mode-box-title">${esc(t('分流工作模式'))}</span>
+              <button type="button" class="help-btn" id="rulesModeHelp" aria-label="${esc(t('查看分流模式说明'))}" aria-expanded="false">${ICONS.helpCircle}</button>
+            </span>
             <span id="rulesSysBadge">${sysBadge}</span>
           </div>
           ${renderSegsHTML('rules-mode', [
-            { value: 'vpn_only', label: '外部代理分流' },
-            { value: 'split_rules', label: '内置规则分流' },
-            { value: 'global', label: '全局模式' },
+            { value: 'vpn_only', label: t('外部代理分流') },
+            { value: 'split_rules', label: t('内置规则分流') },
+            { value: 'global', label: t('全局模式') },
           ], state.config.routing_mode)}
         </div>
-        <p class="mode-box-hint">${modeHint}</p>
       </div>
     </section>
 
@@ -1412,6 +1509,7 @@ function renderRules() {
         <span>类型</span>
         <span>值</span>
         <span>连接</span>
+        <span class="rule-col-hits">${esc(t('使用计数'))}</span>
         <span class="rule-col-comment">注释</span>
         <span></span>
       </div>
@@ -1426,8 +1524,8 @@ function renderRules() {
                   return `<div class="rule-add-bar rule-edit-bar" data-edit-ridx="${idx}">
                     <code style="color:var(--muted);width:28px;text-align:right">${idx + 1}</code>
                     <button type="button" class="pick-btn" id="ruleEditTypePick" style="width:146px;flex:none"><span>${esc(d.type)}</span>${ICONS.chevDown}</button>
-                    <button type="button" class="pick-btn" id="ruleEditPolicyPick" style="width:140px;flex:none"><span>${esc(profileNameById(d.policy || state.config.active_profile_id))}</span>${ICONS.chevDown}</button>
                     <input type="text" class="field-in" id="ruleEditValIn" style="flex:1;min-width:180px" placeholder="${esc(editValPlaceholder)}" value="${esc(d.value)}">
+                    <button type="button" class="pick-btn" id="ruleEditPolicyPick" style="width:140px;flex:none"><span>${esc(profileNameById(d.policy || state.config.active_profile_id))}</span>${ICONS.chevDown}</button>
                     <input type="text" class="field-in" id="ruleEditCommentIn" style="width:130px" placeholder="${esc(editIsRS ? '规则集名称（可选）' : '注释（可选）')}" value="${esc(d.comment)}">
                     <button type="button" class="text primary" id="ruleEditCommit">确定</button>
                     <button type="button" class="text action" id="ruleEditCancel">取消</button>
@@ -1435,6 +1533,7 @@ function renderRules() {
                 }
                 const isRS = String(r.type || '').toUpperCase() === 'RULE-SET';
                 const isRefreshing = state.ruleSetsRefreshing.has(r.value);
+                const hitCount = Number(state.status?.rule_hits?.[idx] || 0);
                 return `<div class="rule-row${isRS ? ' has-meta' : ''}${r.enabled ? '' : ' disabled'}${idx === state.ruleSelectedIdx ? ' selected' : ''}" data-ridx="${idx}" aria-selected="${idx === state.ruleSelectedIdx ? 'true' : 'false'}" title="双击编辑">
                   <input type="checkbox" data-role="en" ${r.enabled ? 'checked' : ''} aria-label="启用规则">
                   <code style="text-align:right;color:var(--muted)">${idx + 1}</code>
@@ -1445,6 +1544,7 @@ function renderRules() {
                       : `<code class="rule-val" title="${esc(r.value)}">${esc(r.value)}</code>`
                   }
                   <button type="button" class="rule-policy" data-role="policy" title="切换此规则使用的连接">${esc(profileNameById(r.policy))}</button>
+                  <code class="rule-col-hits${hitCount > 0 ? ' nonzero' : ''}" data-role="hits">${hitCount}</code>
                   <span class="rule-col-comment" style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.comment || '')}</span>
                   <div class="rule-acts">
                     ${
@@ -1452,7 +1552,6 @@ function renderRules() {
                         ? `<button type="button" class="icon rule-refresh${isRefreshing ? ' spin' : ''}" data-role="refresh" title="${esc(t('刷新此规则集'))}" aria-label="${esc(t('刷新此规则集'))}" ${isRefreshing ? 'disabled' : ''}>${ICONS.refresh}</button>`
                         : ''
                     }
-                    <button type="button" class="icon rule-del" data-role="del" title="删除此规则" style="width:24px;height:24px;color:var(--red)">${ICONS.trash}</button>
                   </div>
                 </div>`;
               })
@@ -1462,13 +1561,14 @@ function renderRules() {
       ${
         state.ruleShowAdd
           ? `<div class="rule-add-bar">
+              <code style="color:var(--muted);width:28px;text-align:right">${rules.length + 1}</code>
               <button type="button" class="pick-btn" id="ruleTypePick" style="width:146px;flex:none">
                 <span>${esc(state.ruleDraftType)}</span>${ICONS.chevDown}
               </button>
+              <input type="text" class="field-in" id="ruleValIn" style="flex:1;min-width:180px" placeholder="${esc(valPlaceholder)}" value="${esc(state.ruleDraftVal)}">
               <button type="button" class="pick-btn" id="rulePolicyPick" style="width:140px;flex:none">
                 <span>${esc(profileNameById(draftPolicyId))}</span>${ICONS.chevDown}
               </button>
-              <input type="text" class="field-in" id="ruleValIn" style="flex:1;min-width:180px" placeholder="${esc(valPlaceholder)}" value="${esc(state.ruleDraftVal)}">
               <input type="text" class="field-in" id="ruleCommentIn" style="width:130px" placeholder="${esc(state.ruleDraftType === 'RULE-SET' ? '规则集名称（可选）' : '注释（可选）')}" value="${esc(state.ruleDraftComment)}">
               <button type="button" class="text primary" id="ruleAddCommit">确定</button>
               <button type="button" class="text action" id="ruleAddCancel">取消</button>
@@ -1507,7 +1607,7 @@ function renderRules() {
             : ''
         }
       </div>
-      <button type="button" class="text primary" id="rulesSaveBtn" ${state.busy ? 'disabled' : ''}>保存并应用规则</button>
+      <button type="button" class="text action" id="rulesResetHitsBtn" ${state.busy ? 'disabled' : ''}>${esc(t('重置计数器'))}</button>
     </div>
   `;
 
@@ -1553,7 +1653,7 @@ function renderRules() {
         renderRules();
       });
     });
-    const commitAdd = () => {
+    const commitAdd = async () => {
       const rawVal = (document.getElementById('ruleValIn')?.value || '').trim();
       const rawComment = (document.getElementById('ruleCommentIn')?.value || '').trim();
       const parsed = parseRuleDraft(state.ruleDraftType, rawVal, rawComment, state.ruleDraftPolicy, profiles, state.config.active_profile_id);
@@ -1576,6 +1676,7 @@ function renderRules() {
       state.ruleDraftComment = '';
       state.ruleShowAdd = false;
       renderRules();
+      await persistRules('规则已添加并热生效', { syncRuleSets: parsed.type === 'RULE-SET' });
     };
     root.querySelector('#ruleValIn')?.addEventListener('input', (e) => { state.ruleDraftVal = e.target.value; });
     root.querySelector('#ruleCommentIn')?.addEventListener('input', (e) => { state.ruleDraftComment = e.target.value; });
@@ -1603,7 +1704,7 @@ function renderRules() {
         renderRules();
       });
     });
-    const commitEdit = () => {
+    const commitEdit = async () => {
       const rawVal = (document.getElementById('ruleEditValIn')?.value || '').trim();
       const rawComment = (document.getElementById('ruleEditCommentIn')?.value || '').trim();
       const parsed = parseRuleDraft(state.ruleEditDraft.type, rawVal, rawComment, state.ruleEditDraft.policy, profiles, state.config.active_profile_id);
@@ -1626,6 +1727,7 @@ function renderRules() {
       }
       state.ruleEditIdx = -1;
       renderRules();
+      await persistRules('规则已更新并热生效', { syncRuleSets: parsed.type === 'RULE-SET' });
     };
     const cancelEdit = () => {
       state.ruleEditIdx = -1;
@@ -1643,7 +1745,7 @@ function renderRules() {
     root.querySelector('#ruleEditCancel')?.addEventListener('click', cancelEdit);
   }
 
-  root.querySelector('#ruleDelSelected')?.addEventListener('click', () => {
+  root.querySelector('#ruleDelSelected')?.addEventListener('click', async () => {
     const fPos = filtered.findIndex(({ idx }) => idx === state.ruleSelectedIdx);
     if (fPos < 0) return;
     state.ruleEditIdx = -1;
@@ -1653,6 +1755,7 @@ function renderRules() {
       .filter(({ r }) => !q || r.type.toLowerCase().includes(q) || r.value.toLowerCase().includes(q) || (r.comment || '').toLowerCase().includes(q) || profileNameById(r.policy).toLowerCase().includes(q));
     state.ruleSelectedIdx = remaining.length > 0 ? remaining[Math.min(fPos, remaining.length - 1)].idx : -1;
     renderRules();
+    await persistRules('规则已删除并热生效');
   });
 
   root.querySelectorAll('.rule-row').forEach((row) => {
@@ -1686,15 +1789,21 @@ function renderRules() {
       const el = document.getElementById('ruleEditValIn');
       if (el) { el.focus(); el.select(); }
     });
-    row.querySelector('[data-role="en"]')?.addEventListener('change', (e) => {
-      state.config.rules[idx].enabled = e.target.checked;
-      row.classList.toggle('disabled', !e.target.checked);
+    row.querySelector('[data-role="en"]')?.addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      const rule = state.config.rules[idx];
+      if (!rule) return;
+      rule.enabled = enabled;
+      row.classList.toggle('disabled', !enabled);
+      const isRS = String(rule.type || '').toUpperCase() === 'RULE-SET';
+      await persistRules(enabled ? '规则已启用并热生效' : '规则已停用并热生效', { syncRuleSets: enabled && isRS });
     });
     row.querySelector('[data-role="policy"]')?.addEventListener('click', (e) => {
       const curVal = state.config.rules[idx].policy || state.config.active_profile_id;
-      openMenu(e.currentTarget, profileMenuItems, curVal, (val) => {
+      openMenu(e.currentTarget, profileMenuItems, curVal, async (val) => {
         state.config.rules[idx].policy = val;
         renderRules();
+        await persistRules('规则连接已更新并热生效');
       });
     });
     row.querySelector('[data-role="refresh"]')?.addEventListener('click', async () => {
@@ -1705,13 +1814,6 @@ function renderRules() {
         if (!saved) return;
       }
       await refreshRuleSets(url, true);
-    });
-    row.querySelector('[data-role="del"]')?.addEventListener('click', () => {
-      state.ruleEditIdx = -1;
-      if (idx === state.ruleSelectedIdx) state.ruleSelectedIdx = -1;
-      else if (idx < state.ruleSelectedIdx) state.ruleSelectedIdx -= 1;
-      state.config.rules.splice(idx, 1);
-      renderRules();
     });
   });
 
@@ -1727,39 +1829,37 @@ function renderRules() {
   });
 
   root.querySelector('#defaultProfPick')?.addEventListener('click', (e) => {
-    openMenu(e.currentTarget, profileMenuItems, state.config.active_profile_id, (val) => {
+    openMenu(e.currentTarget, profileMenuItems, state.config.active_profile_id, async (val) => {
       state.config.active_profile_id = val;
       renderRules();
+      await persistRules('默认连接已更新');
     });
   });
 
   root.querySelector('#directIfPick')?.addEventListener('click', (e) => {
     const opts = [{ value: '', label: '自动（系统默认路由）' }, ...state.interfaces.map((i) => ({ value: i.name, label: ifaceFullLabel(i) }))];
-    openMenu(e.currentTarget, opts, state.config.direct_interface || '', (val) => {
+    openMenu(e.currentTarget, opts, state.config.direct_interface || '', async (val) => {
       state.config.direct_interface = val;
       renderRules();
+      await persistRules('直连网卡已更新');
     });
   });
 
-  root.querySelector('#rulesSaveBtn')?.addEventListener('click', async () => {
-    const ok = await saveConfig(state.config, { notice: '规则已保存并热生效' });
-    if (!ok) return;
-    await refreshRuleSetStatuses();
-    const hasMissingRS = (state.config.rules || []).some((r) => {
-      if (!r.enabled || String(r.type || '').toUpperCase() !== 'RULE-SET') return false;
-      const st = state.ruleSets[r.value];
-      return !st || !st.updated_at;
-    });
-    if (hasMissingRS) {
-      await refreshRuleSets('', false);
-    } else {
-      renderRules();
+  root.querySelector('#rulesResetHitsBtn')?.addEventListener('click', async () => {
+    try {
+      state.status = await api('POST', '/api/rules/hits/reset');
+      renderRulesHits();
+      showToast(t('规则使用计数已重置'), 'ok');
+    } catch (err) {
+      showToast(err.message, 'err');
     }
   });
   bindSegs(root, { 'rules-mode': (v) => setRoutingMode(v) });
+  bindHelpPopover(root.querySelector('#rulesModeHelp'), renderRoutingModeHelpHTML);
 }
 
 function renderRulesHeaderProbe() {
+  renderRulesHits();
   const badgeSlot = document.getElementById('rulesSysBadge');
   if (badgeSlot) {
     const st = state.status;
@@ -1799,7 +1899,7 @@ function renderRulesHeaderProbe() {
       </div>
     </section>
   `;
-  slot.querySelector('#importRoutesBtn')?.addEventListener('click', () => {
+  slot.querySelector('#importRoutesBtn')?.addEventListener('click', async () => {
     let added = 0;
     for (const d of doms) {
       if (!state.config.rules.some((r) => r.type === 'DOMAIN-SUFFIX' && r.value.toLowerCase() === d.toLowerCase())) {
@@ -1813,8 +1913,12 @@ function renderRulesHeaderProbe() {
         added++;
       }
     }
-    renderRules();
-    showToast(added > 0 ? `已导入 ${added} 条路由，请点击「保存并应用规则」` : '服务端路由均已在列表中', 'ok');
+    if (added > 0) {
+      renderRules();
+      await persistRules(`已导入 ${added} 条路由并热生效`);
+    } else {
+      showToast('服务端路由均已在列表中', 'ok');
+    }
   });
 }
 
@@ -2517,47 +2621,179 @@ function renderSettings() {
 
 // ---- Tray Quick Panel View (body.panel) ----
 
+let panelScrollTimer = null;
+function syncPanelScrollClass() {
+  if (!isPanel) return;
+  const body = document.getElementById('panelBody');
+  if (!body) return;
+  body.classList.toggle('has-scroll', body.scrollHeight > body.clientHeight + 1);
+}
+
 function fitPanelSoon() {
   if (!isPanel) return;
   requestAnimationFrame(() => {
     const root = document.getElementById('panelRoot');
     if (!root) return;
-    const h = Math.ceil(root.scrollHeight);
-    if (h > 100) {
-      api('POST', '/api/ui/fit-panel', { height: h }).catch(() => {});
+    const head = root.querySelector('.panel-head');
+    const tabs = root.querySelector('.panel-tabs');
+    const bodyInner = root.querySelector('.panel-body-inner');
+    const foot = root.querySelector('.panel-foot');
+    let h = 0;
+    for (const el of [head, tabs, bodyInner, foot]) {
+      if (el) h += el.getBoundingClientRect().height;
     }
+    syncPanelScrollClass();
+    const targetH = Math.ceil(h);
+    if (targetH > 100) {
+      api('POST', '/api/ui/fit-panel', { height: targetH }).catch(() => {});
+    }
+    if (panelScrollTimer) clearTimeout(panelScrollTimer);
+    panelScrollTimer = setTimeout(syncPanelScrollClass, 220);
   });
+}
+
+function panelFilteredLogs() {
+  const lvl = state.panelLogLevel;
+  const rows = [];
+  for (let i = state.logs.length - 1; i >= 0; i--) {
+    const entry = state.logs[i];
+    if (lvl !== 'ALL' && String(entry.level || '').toUpperCase() !== lvl) continue;
+    rows.push(entry);
+    if (rows.length >= 80) break;
+  }
+  return rows;
 }
 
 function patchPanelLive(root) {
   const st = state.status;
   const connected = st.state === 'connected';
   const onlineCount = onlineConnectionCount();
-  const subEl = root.querySelector('#panelStateSub');
-  if (subEl) {
-    const nextSub = onlineCount > 1
-      ? `${t('{n} 个连接在线', { n: onlineCount })} · ${formatUptime(st.connected_at)}`
-      : connected
-      ? `${t(statusText(st.state))} · ${formatUptime(st.connected_at)}`
-      : t(statusText(st.state));
-    if (subEl.textContent !== nextSub) subEl.textContent = nextSub;
-  }
-  const [upVal, upUnit] = splitRate(state.upRate);
-  const upEl = root.querySelector('#panelUpRate');
-  if (upEl) {
-    const html = `${esc(upVal)}<span>${esc(upUnit)}</span>`;
-    if (upEl.dataset.html !== html) {
-      upEl.innerHTML = html;
-      upEl.dataset.html = html;
+
+  // Connection tab live row subtitles
+  root.querySelectorAll('[data-panel-conn-sub]').forEach((el) => {
+    const pid = el.dataset.panelConnSub;
+    const cs = connStatus(pid);
+    const liveConn = cs.state === 'connected';
+    const liveErr = cs.state === 'error';
+    const nextTxt = liveErr && cs.last_error
+      ? cs.last_error
+      : liveConn
+      ? [t('已连接'), cs.local_ip || '', formatUptime(cs.connected_at)].filter(Boolean).join(' · ')
+      : t(statusText(cs.state));
+    if (el.textContent !== nextTxt) el.textContent = nextTxt;
+  });
+
+  // Usage tab live stats, chart, and domain breakdown
+  if (state.panelTab === 'usage') {
+    const up = Number(st.proxy?.bytes_up) || 0;
+    const down = Number(st.proxy?.bytes_down) || 0;
+    const [totVal, totUnit] = splitBytes(up + down);
+    const isUp = state.panelUsageMetric === 'up';
+    const curRate = isUp ? state.upRate : state.downRate;
+    const [rateVal, rateUnit] = splitRate(curRate);
+    const hist = isUp ? state.upHistory : state.downHistory;
+    const maxRate = Math.max(1024, ...hist);
+    const barColor = isUp ? 'var(--accent)' : 'var(--c5)';
+
+    const setText = (sel, txt) => {
+      const el = root.querySelector(sel);
+      if (el && el.textContent !== txt) el.textContent = txt;
+    };
+    const setHTML = (sel, html) => {
+      const el = root.querySelector(sel);
+      if (el && el.dataset.html !== html) {
+        el.innerHTML = html;
+        el.dataset.html = html;
+      }
+    };
+
+    setHTML('#panelUseTotal', `${esc(totVal)}<em class="u">${esc(totUnit)}</em>`);
+    setText('#panelUseTotalSub', `↑ ${formatBytes(up)} · ↓ ${formatBytes(down)}`);
+    setHTML('#panelUseRate', `${esc(rateVal)}<em class="u">${esc(rateUnit)}</em>`);
+    setText('#panelUseRateSub', `${t('上传')} ${splitRate(state.upRate).join(' ')} · ${t('下载')} ${splitRate(state.downRate).join(' ')}`);
+    setText('#panelUseConns', String(st.proxy?.active_conns || 0));
+    setText('#panelUseConnsSub', `VPN ${st.proxy?.vpn_conns || 0} · ${t('直连')} ${st.proxy?.direct_conns || 0}`);
+    setText('#panelUseUptime', connected ? formatUptime(st.connected_at) : '--');
+    setText('#panelUseUptimeSub', connected ? (onlineCount > 1 ? t('{n} 个连接在线', { n: onlineCount }) : t('隧道保持在线')) : t('等待建立连接'));
+    setText('#panelUsePeak', t('峰值 {v}', { v: splitRate(maxRate).join(' ') }));
+    patchActivityBars(root.querySelector('#panelUseBars'), hist, maxRate, barColor);
+
+    const domBox = root.querySelector('#panelUseDomains');
+    if (domBox) {
+      const domains = (st.proxy?.top_domains || []).slice(0, 8);
+      const protoLbl = activeProtocolLabel();
+      const domKey = JSON.stringify({ protoLbl, domains });
+      if (domBox.dataset.domainsKey !== domKey) {
+        const prevCount = Number(domBox.dataset.count || 0);
+        domBox.dataset.domainsKey = domKey;
+        domBox.dataset.count = String(domains.length);
+        if (domains.length === 0) {
+          domBox.innerHTML = `<div class="panel-empty">${esc(t('暂无代理流量'))}</div>`;
+        } else {
+          const maxTot = Math.max(1, ...domains.map((d) => (d.bytes_up || 0) + (d.bytes_down || 0)));
+          domBox.innerHTML = domains
+            .map((d) => {
+              const tot = (d.bytes_up || 0) + (d.bytes_down || 0);
+              const pct = Math.max(3, Math.round((tot / maxTot) * 100));
+              const isVPN = d.route === 'VPN';
+              return `<div class="panel-domain">
+                <div class="panel-domain-top">
+                  <i class="panel-domain-dot${isVPN ? '' : ' direct'}" aria-hidden="true"></i>
+                  <code class="panel-domain-host">${esc(d.host)}</code>
+                  <span class="panel-domain-total">${esc(formatBytes(tot))}</span>
+                </div>
+                <div class="panel-domain-bar${isVPN ? '' : ' direct'}"><i style="width:${pct}%"></i></div>
+                <div class="panel-domain-sub">${d.hits} 次请求 · ${esc(isVPN ? (d.via || protoLbl) : t('直连'))} · ↑ ${esc(formatBytes(d.bytes_up))} · ↓ ${esc(formatBytes(d.bytes_down))}</div>
+              </div>`;
+            })
+            .join('');
+        }
+        if (prevCount !== domains.length) fitPanelSoon();
+        else syncPanelScrollClass();
+      }
     }
   }
-  const [dnVal, dnUnit] = splitRate(state.downRate);
-  const dnEl = root.querySelector('#panelDnRate');
-  if (dnEl) {
-    const html = `${esc(dnVal)}<span>${esc(dnUnit)}</span>`;
-    if (dnEl.dataset.html !== html) {
-      dnEl.innerHTML = html;
-      dnEl.dataset.html = html;
+
+  // Logs tab live entries
+  if (state.panelTab === 'logs') {
+    const countEl = root.querySelector('#panelLogCount');
+    if (countEl) {
+      const nextCount = t('已记录 {n} 条', { n: state.logs.length });
+      if (countEl.textContent !== nextCount) countEl.textContent = nextCount;
+    }
+    const listEl = root.querySelector('#panelLogList');
+    if (listEl) {
+      const rows = panelFilteredLogs();
+      const verbose = state.config?.verbose_log ? '1' : '0';
+      const logKey = `${state.panelLogLevel}\n${state.logs.length}\n${state.lastLogId}\n${verbose}`;
+      if (listEl.dataset.logKey !== logKey) {
+        const prevCount = Number(listEl.dataset.count || 0);
+        listEl.dataset.logKey = logKey;
+        listEl.dataset.count = String(rows.length);
+        if (rows.length === 0) {
+          const msg = state.logs.length === 0
+            ? t('暂无日志记录')
+            : state.panelLogLevel === 'DEBUG' && !state.config?.verbose_log
+            ? t('当前未开启「详细调试日志」，可在「设置」中开启以记录 DEBUG 日志。')
+            : t('没有匹配的日志记录');
+          listEl.innerHTML = `<div class="panel-empty">${esc(msg)}</div>`;
+        } else {
+          listEl.innerHTML = rows
+            .map((e) => {
+              const lvl = String(e.level || 'INFO').toUpperCase();
+              return `<div class="panel-log-item">
+                <div class="panel-log-top">
+                  <span class="log-lvl ${esc(lvl)}">${esc(lvl)}</span>
+                  <span class="panel-log-ts">${esc(e.timestamp)}</span>
+                </div>
+                <div class="panel-log-msg">${esc(e.message)}</div>
+              </div>`;
+            })
+            .join('');
+        }
+        if (prevCount !== rows.length) fitPanelSoon();
+        else syncPanelScrollClass();
+      }
     }
   }
 }
@@ -2568,7 +2804,7 @@ function renderPanel(force = false) {
 
   const st = state.status;
   const active = isTunnelActive();
-  const listenAddr = st.proxy?.listen_addr || state.config.listen_addr;
+  const listenAddr = st.proxy?.listen_addr || state.config.listen_addr || '127.0.0.1:10808';
   const profiles = state.config.profiles || [];
   const multi = profiles.length > 1;
   const onlineCount = onlineConnectionCount();
@@ -2576,23 +2812,26 @@ function renderPanel(force = false) {
   const p = activeProfile();
   const canPwd = profileSupportsPassword(p);
   const fresh = passwordFreshness(p?.password_updated_at);
-  const hasRowErr = multi && panelVisible.some((x) => connStatus(x.id).state === 'error' && connStatus(x.id).last_error);
+  const activeId = state.config.active_profile_id || '';
+  const hasRowErr = panelVisible.some((x) => connStatus(x.id).state === 'error' && connStatus(x.id).last_error);
+
   const structKey = JSON.stringify({
+    tab: state.panelTab,
+    usageMetric: state.panelUsageMetric,
+    logLevel: state.panelLogLevel,
+    lang: state.config.lang || 'auto',
     state: st.state,
     err: hasRowErr ? '' : (st.last_error || ''),
     onlineCount,
+    active,
     listenAddr,
-    activeId: state.config.active_profile_id,
-    profileName: activeProfileName(),
+    activeId,
     panelExpanded: state.panelConnsExpanded,
     profiles: profiles.map((x) => {
       const cs = connStatus(x.id);
       return [x.id, x.name, cs.protocol || x.protocol, x.server, cs.state || 'disconnected', cs.local_ip || '', cs.last_error || ''];
     }),
     canPwd,
-    iface: ifaceLabel(state.config.outbound_interface),
-    localIp: st.local_ip || '',
-    dns: st.tunnel_dns || [],
     fresh: fresh.label,
     mode: state.config.routing_mode,
     sysProxyActive: !!st.system_proxy_active,
@@ -2606,42 +2845,66 @@ function renderPanel(force = false) {
     patchPanelLive(root);
     return;
   }
+  closeHelpPopover();
+  const prevBodyScroll = root.dataset.renderedTab === state.panelTab
+    ? (root.querySelector('#panelBody')?.scrollTop || 0)
+    : 0;
   root.dataset.structKey = structKey;
+  root.dataset.renderedTab = state.panelTab;
 
   const pwdFocused = document.activeElement?.id === 'panelPwdInput';
   const selStart = pwdFocused ? document.activeElement.selectionStart : 0;
-  const headTitle = onlineCount > 1 ? 'VPN 网关' : activeProfileName();
-  const connBtnLabel = active ? (multi ? t('全部断开') : t('断开')) : t('立即连接');
 
-  const panelConnsHTML = multi
-    ? `<section class="list">
-        ${panelVisible.map((x) => {
+  const pwdCardHTML = state.panelShowPwd
+    ? `<section class="list panel-pwd">
+        <div class="panel-pwd-head">
+          <span>${esc(t('更新「{name}」密码', { name: activeProfileName() }))}</span>
+          <button type="button" class="text soft-accent sm" id="panelPwdPaste" style="height:20px;padding:0 7px;font-size:11px">${esc(t('粘贴'))}</button>
+        </div>
+        <div class="panel-pwd-row">
+          <input type="${state.panelPwdPlain ? 'text' : 'password'}" class="field-in" id="panelPwdInput" placeholder="${esc(t('输入或粘贴新密码'))}" value="${esc(state.panelPwdVal)}" style="height:26px;font-size:12px">
+          <button type="button" class="text action sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
+        </div>
+        <div class="panel-pwd-acts">
+          <button type="button" class="text action sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('仅保存'))}</button>
+          <button type="button" class="text primary sm" id="panelPwdSaveConn" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('保存并重连'))}</button>
+          <span style="flex:1"></span>
+          <button type="button" class="text sm" id="panelPwdCancel">${esc(t('取消'))}</button>
+        </div>
+      </section>`
+    : '';
+
+  let bodyHTML = '';
+  if (state.panelTab === 'connection') {
+    const connRowsHTML = profiles.length === 0
+      ? `<div class="panel-conn-empty">${esc(t('暂无连接配置'))}</div>`
+      : panelVisible.map((x) => {
           const cs = connStatus(x.id);
           const liveConn = cs.state === 'connected';
           const liveDial = cs.state === 'connecting';
           const liveErr = cs.state === 'error';
           const swOn = liveConn || liveDial || liveErr;
           const proto = normalizeProtocol(cs.protocol || x.protocol);
-          const subTxt = liveErr && cs.last_error
-            ? cs.last_error
-            : liveConn && cs.local_ip
-            ? `${t('已连接')} · ${cs.local_ip}`
-            : t(statusText(cs.state));
+          const isDef = x.id === activeId;
+          const subCls = liveErr ? ' err' : liveConn ? ' connected' : liveDial ? ' connecting' : '';
           return `<div class="panel-conn-row" data-pid="${esc(x.id)}">
             <i class="gw-dot sm ${esc(cs.state)}" aria-hidden="true"></i>
             <div class="who">
               <div class="name">
                 <span>${esc(x.name)}</span>
+                ${multi && isDef ? `<span class="badge accent">${esc(t('默认'))}</span>` : ''}
                 <span class="badge sq mono">${esc(protocolLabel(proto))}</span>
               </div>
-              <div class="sub${liveErr ? ' err' : ''}">${esc(subTxt)}</div>
+              <div class="sub${subCls}" data-panel-conn-sub="${esc(x.id)}"></div>
             </div>
             <button type="button" class="lib-switch sm${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(x.name)}" ${state.busy ? 'disabled' : ''}><i></i></button>
           </div>`;
-        }).join('')}
-        <div class="gw-fold panel-fold">
-          <span></span>
-          <div class="gw-fold-mid">
+        }).join('');
+
+    const showFold = profiles.length === 0 || panelExtra.length > 0 || multi;
+    const foldHTML = showFold
+      ? `<div class="panel-fold">
+          <div class="panel-fold-left">
             ${
               panelExtra.length > 0
                 ? `<button type="button" class="text sm gw-fold-btn${state.panelConnsExpanded ? ' open' : ''}" id="panelToggleMore" aria-expanded="${state.panelConnsExpanded}">
@@ -2651,122 +2914,218 @@ function renderPanel(force = false) {
                 : ''
             }
           </div>
-          <div class="gw-fold-right">
+          <div class="panel-fold-right">
+            ${
+              multi && active
+                ? `<button type="button" class="text sm panel-disconnect-all" id="panelDisconnectAll" ${state.busy ? 'disabled' : ''}>${esc(t('全部断开'))}</button>`
+                : ''
+            }
             <button type="button" class="text sm gw-manage-btn" id="panelManageConns" title="${esc(t('管理连接'))}">
               ${ICONS.listManage}<span>${esc(t('管理'))}</span>
             </button>
           </div>
+        </div>`
+      : '';
+
+    bodyHTML = `
+      ${pwdCardHTML}
+      ${st.last_error && !hasRowErr ? `<div class="panel-err">${esc(st.last_error)}</div>` : ''}
+      <section class="list">
+        ${connRowsHTML}
+        ${foldHTML}
+      </section>
+      <section class="list">
+        <div class="panel-kv">
+          <span class="k">
+            <span>${esc(t('分流模式'))}</span>
+            <button type="button" class="help-btn" id="panelModeHelp" aria-label="${esc(t('查看分流模式说明'))}" aria-expanded="false">${ICONS.helpCircle}</button>
+          </span>
+          ${renderSegsHTML('panel-mode', [
+            { value: 'vpn_only', label: t('外部') },
+            { value: 'split_rules', label: t('规则') },
+            { value: 'global', label: t('全局') },
+          ], state.config.routing_mode)}
         </div>
-      </section>`
-    : '';
+        <div class="panel-kv">
+          <span class="k">${esc(t('本地代理'))}</span>
+          <span class="v" style="display:inline-flex;align-items:center;gap:6px">
+            ${st.system_proxy_active ? `<span class="badge green">${esc(t('已接管'))}</span>` : st.system_proxy_error ? `<span class="badge red" title="${esc(st.system_proxy_error)}">${esc(t('异常'))}</span>` : ''}
+            <code id="panelCopyAddr" title="${esc(t('点击复制'))}" style="cursor:pointer">${esc(listenAddr)}</code>
+          </span>
+        </div>
+        ${
+          canPwd
+            ? `<div class="panel-kv">
+                <span class="k">${esc(t('密码状态'))}</span>
+                <button type="button" class="panel-kv-btn" id="panelPwdQuickLink" style="color:${fresh.isToday ? 'var(--green)' : 'var(--amber)'}" ${state.busy ? 'disabled' : ''}>${esc(fresh.label)}</button>
+              </div>`
+            : ''
+        }
+      </section>
+    `;
+  } else if (state.panelTab === 'usage') {
+    bodyHTML = `
+      ${pwdCardHTML}
+      <div class="panel-subbar">
+        <div class="panel-subbar-left">
+          <i class="gw-dot sm ${esc(st.state)}" aria-hidden="true"></i>
+          <span>${esc(t(statusText(st.state)))} · ${esc(t(state.config.routing_mode === 'split_rules' ? '内置规则' : state.config.routing_mode === 'global' ? '全局' : '外部分流'))}</span>
+        </div>
+        <div class="panel-subbar-acts">
+          <button type="button" class="panel-link" id="panelResetStats">${esc(t('重置'))}</button>
+          <button type="button" class="panel-link" id="panelOpenActivity">${esc(t('打开活动'))}</button>
+        </div>
+      </div>
+
+      <section class="list panel-stats">
+        <div class="panel-kpi">
+          <span class="k">${esc(t('总计流量'))}</span>
+          <span class="v" id="panelUseTotal"></span>
+          <span class="s" id="panelUseTotalSub"></span>
+        </div>
+        <div class="panel-kpi">
+          <span class="k">${esc(t('实时速率'))}</span>
+          <span class="v" id="panelUseRate"></span>
+          <span class="s" id="panelUseRateSub"></span>
+        </div>
+        <div class="panel-kpi">
+          <span class="k">${esc(t('活动连接'))}</span>
+          <span class="v" id="panelUseConns"></span>
+          <span class="s" id="panelUseConnsSub"></span>
+        </div>
+        <div class="panel-kpi">
+          <span class="k">${esc(t('持续运行'))}</span>
+          <span class="v" id="panelUseUptime"></span>
+          <span class="s" id="panelUseUptimeSub"></span>
+        </div>
+      </section>
+
+      <section class="list">
+        <div class="panel-chart-card">
+          <div class="panel-chart-head">
+            ${renderSegsHTML('panel-usage-metric', [
+              { value: 'down', label: t('下载') },
+              { value: 'up', label: t('上传') },
+            ], state.panelUsageMetric)}
+            <span class="panel-chart-peak" id="panelUsePeak"></span>
+          </div>
+          <div class="chart-bars panel-chart-bars" id="panelUseBars">${buildActivityBarsHTML(28)}</div>
+          <div class="panel-chart-foot"><span>${esc(t('28s 前'))}</span><span>${esc(t('现在'))}</span></div>
+        </div>
+        <div class="panel-domains" id="panelUseDomains"></div>
+      </section>
+    `;
+  } else {
+    bodyHTML = `
+      ${pwdCardHTML}
+      <div class="panel-subbar">
+        <div class="panel-subbar-left">
+          <i class="gw-dot sm ${esc(st.state)}" aria-hidden="true"></i>
+          <span id="panelLogCount"></span>
+        </div>
+        <div class="panel-subbar-acts">
+          <button type="button" class="panel-link" id="panelLogClear">${esc(t('清空'))}</button>
+          <button type="button" class="panel-link" id="panelOpenLogs">${esc(t('打开日志'))}</button>
+        </div>
+      </div>
+
+      <div class="panel-log-bar">
+        ${renderSegsHTML('panel-log-level', [
+          { value: 'ALL', label: t('全部') },
+          { value: 'DEBUG', label: 'DEBUG' },
+          { value: 'INFO', label: 'INFO' },
+          { value: 'WARN', label: 'WARN' },
+          { value: 'ERROR', label: 'ERROR' },
+        ], state.panelLogLevel)}
+        <button type="button" class="icon" id="panelLogCopy" title="${esc(t('复制日志'))}">${ICONS.copy}</button>
+      </div>
+
+      <section class="list panel-log-list" id="panelLogList"></section>
+    `;
+  }
 
   root.innerHTML = `
     <div class="panel-head">
-      <div class="panel-dot-box ${esc(st.state)}"><i></i></div>
-      <div class="who">
-        <div class="title">${esc(headTitle)}</div>
-        <div class="sub ${esc(st.state)}" id="panelStateSub"></div>
+      <div class="panel-brand">${ICONS.vaneLogo}<span>Vane</span></div>
+      <div class="panel-head-acts">
+        <button type="button" class="icon${state.panelShowPwd ? ' on' : ''}" id="panelPwdToggle" title="${esc(t('快速更新今日密码'))}" ${!canPwd || state.busy ? 'disabled' : ''}>${ICONS.key}</button>
+        <button type="button" class="icon" id="panelCopyCmd" title="${esc(t('复制终端代理命令'))}">${ICONS.terminal}</button>
+        <button type="button" class="icon" id="panelOpenMain" title="${esc(t('打开控制台'))}" aria-label="${esc(t('打开控制台'))}">${ICONS.openExt}</button>
       </div>
-      <button type="button" class="text ${state.panelShowPwd ? 'soft-accent' : 'action'} sm icon-only" id="panelPwdToggle" title="${esc(t('快速更新今日密码'))}" ${!canPwd || state.busy ? 'disabled' : ''}>${ICONS.key}</button>
-      <button type="button" class="text ${active ? 'danger' : 'primary'} sm" id="panelConnBtn" ${state.busy ? 'disabled' : ''}>${esc(connBtnLabel)}</button>
     </div>
 
-    ${
-      state.panelShowPwd
-        ? `<section class="list panel-pwd">
-            <div class="panel-pwd-head">
-              <span>更新「${esc(activeProfileName())}」密码</span>
-              <button type="button" class="text soft-accent sm" id="panelPwdPaste" style="height:20px;padding:0 7px;font-size:11px">粘贴</button>
-            </div>
-            <div class="panel-pwd-row">
-              <input type="${state.panelPwdPlain ? 'text' : 'password'}" class="field-in" id="panelPwdInput" placeholder="输入或粘贴新密码" value="${esc(state.panelPwdVal)}" style="height:26px;font-size:12px">
-              <button type="button" class="text action sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
-            </div>
-            <div class="panel-pwd-acts">
-              <button type="button" class="text action sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>仅保存</button>
-              <button type="button" class="text primary sm" id="panelPwdSaveConn" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>保存并重连</button>
-              <span style="flex:1"></span>
-              <button type="button" class="text sm" id="panelPwdCancel">取消</button>
-            </div>
-          </section>`
-        : ''
-    }
+    <div class="panel-tabs" role="tablist">
+      <button type="button" class="panel-tab${state.panelTab === 'connection' ? ' on' : ''}" role="tab" aria-selected="${state.panelTab === 'connection'}" data-panel-tab="connection">
+        <span>${esc(t('连接'))}</span>${profiles.length > 0 ? `<span class="cnt">${profiles.length}</span>` : ''}
+      </button>
+      <button type="button" class="panel-tab${state.panelTab === 'usage' ? ' on' : ''}" role="tab" aria-selected="${state.panelTab === 'usage'}" data-panel-tab="usage">
+        <span>${esc(t('用量'))}</span>
+      </button>
+      <button type="button" class="panel-tab${state.panelTab === 'logs' ? ' on' : ''}" role="tab" aria-selected="${state.panelTab === 'logs'}" data-panel-tab="logs">
+        <span>${esc(t('日志'))}</span>
+      </button>
+    </div>
 
-    ${st.last_error && !hasRowErr ? `<div class="panel-err">${esc(st.last_error)}</div>` : ''}
-
-    <section class="list panel-rates">
-      <div class="panel-rate">
-        <span class="k"><i class="chart-dot" style="background:var(--accent)"></i>${esc(t('上传'))}</span>
-        <span class="v" id="panelUpRate"></span>
-      </div>
-      <div class="panel-rate">
-        <span class="k"><i class="chart-dot" style="background:var(--c5)"></i>${esc(t('下载'))}</span>
-        <span class="v" id="panelDnRate"></span>
-      </div>
-    </section>
-
-    ${panelConnsHTML}
-
-    <section class="list">
-      <div class="panel-kv">
-        <span class="k">${esc(t('本地代理'))}</span>
-        <span class="v" style="display:inline-flex;align-items:center;gap:6px">
-          ${st.system_proxy_active ? `<span class="badge green">${esc(t('已接管'))}</span>` : st.system_proxy_error ? `<span class="badge red" title="${esc(st.system_proxy_error)}">${esc(t('异常'))}</span>` : ''}
-          <code id="panelCopyAddr" title="${esc(t('点击复制'))}" style="cursor:pointer">${esc(listenAddr)}</code>
-        </span>
-      </div>
-      ${
-        !multi
-          ? `<div class="panel-kv">
-              <span class="k">${esc(t('出口网卡'))}</span>
-              <span class="v">${esc(ifaceLabel(state.config.outbound_interface))}</span>
-            </div>
-            ${st.local_ip ? `<div class="panel-kv"><span class="k">${esc(t('隧道 IP'))}</span><code class="v">${esc(st.local_ip)}</code></div>` : ''}
-            ${st.tunnel_dns?.length ? `<div class="panel-kv"><span class="k">${esc(t('隧道 DNS'))}</span><code class="v">${esc(st.tunnel_dns.join(', '))}</code></div>` : ''}`
-          : ''
-      }
-      <div class="panel-kv">
-        <span class="k">${esc(t('密码状态'))}</span>
-        <span class="v" style="color:${fresh.isToday ? 'var(--green)' : 'var(--amber)'};font-weight:500">${esc(fresh.label)}</span>
-      </div>
-    </section>
-
-    <div>
-      <div class="panel-mode">
-        <span style="font-size:11.5px;font-weight:500;color:var(--fg-2)">${esc(t('分流模式'))}</span>
-        ${renderSegsHTML('panel-mode', [
-          { value: 'vpn_only', label: t('外部') },
-          { value: 'split_rules', label: t('规则') },
-          { value: 'global', label: t('全局') },
-        ], state.config.routing_mode)}
-      </div>
-      <p class="panel-mode-hint">${
-        state.config.routing_mode === 'global'
-          ? '连接后自动接管系统代理，全部流量走 VPN（断开自动还原）'
-          : state.config.routing_mode === 'split_rules'
-          ? '连接后自动接管系统代理，命中规则走 VPN，其余直连'
-          : '不修改系统代理，进入端口流量直进 VPN（供上游分流）'
-      }</p>
+    <div class="panel-body" id="panelBody">
+      <div class="panel-body-inner">${bodyHTML}</div>
     </div>
 
     <div class="panel-foot">
-      <button type="button" class="text sm" id="panelCopySnip">${ICONS.copy}<span>${esc(t('代理配置'))}</span></button>
-      <button type="button" class="text sm" id="panelOpenMain">${ICONS.openExt}<span>${esc(t('控制台'))}</span></button>
-      <span class="grow"></span>
-      <button type="button" class="text sm" id="panelQuit" style="color:var(--red)">${ICONS.power}<span>${esc(t('退出'))}</span></button>
+      <button type="button" class="panel-quit" id="panelQuit">${esc(t('退出'))}</button>
     </div>
   `;
 
   patchPanelLive(root);
+  const bodyEl = root.querySelector('#panelBody');
+  if (bodyEl && prevBodyScroll > 0) bodyEl.scrollTop = prevBodyScroll;
 
-  root.querySelector('#panelConnBtn')?.addEventListener('click', toggleConnection);
+  // Header actions
   root.querySelector('#panelPwdToggle')?.addEventListener('click', () => {
     state.panelShowPwd = !state.panelShowPwd;
     if (state.panelShowPwd) state.panelPwdVal = '';
-    renderPanel();
+    renderPanel(true);
     if (state.panelShowPwd) document.getElementById('panelPwdInput')?.focus();
   });
+  root.querySelector('#panelCopyCmd')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const cmd = buildTerminalProxyCommand(listenAddr, state.meta.os);
+    if (await copyText(cmd)) {
+      if (btn?.isConnected) {
+        btn.innerHTML = ICONS.check;
+        btn.classList.add('copied');
+        setTimeout(() => {
+          if (btn.isConnected) {
+            btn.innerHTML = ICONS.terminal;
+            btn.classList.remove('copied');
+          }
+        }, 1600);
+      }
+      showToast(t('已复制终端代理命令'), 'ok');
+    } else {
+      showToast(t('复制失败'), 'err');
+    }
+  });
+  root.querySelector('#panelOpenMain')?.addEventListener('click', () => api('POST', '/api/ui/open-main', { view: '' }));
 
+  // Tab switcher
+  root.querySelectorAll('[data-panel-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.dataset.panelTab;
+      if (nextTab === state.panelTab) return;
+      state.panelTab = nextTab;
+      renderPanel(true);
+      const b = root.querySelector('#panelBody');
+      if (b) b.scrollTop = 0;
+      if (nextTab === 'logs') {
+        refreshLogs().then(() => {
+          if (state.panelTab === 'logs') renderPanel();
+        });
+      }
+      fitPanelSoon();
+    });
+  });
+
+  // Inline quick password card bindings
   if (state.panelShowPwd) {
     const inp = root.querySelector('#panelPwdInput');
     if (pwdFocused && inp) { inp.focus(); inp.setSelectionRange(selStart, selStart); }
@@ -2784,7 +3143,7 @@ function renderPanel(force = false) {
       if (ok) {
         state.panelPwdVal = '';
         state.panelShowPwd = false;
-        renderPanel();
+        renderPanel(true);
       }
     };
     inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitInline(true); });
@@ -2798,7 +3157,7 @@ function renderPanel(force = false) {
     });
     root.querySelector('#panelPwdEye')?.addEventListener('click', () => {
       state.panelPwdPlain = !state.panelPwdPlain;
-      renderPanel();
+      renderPanel(true);
       document.getElementById('panelPwdInput')?.focus();
     });
     root.querySelector('#panelPwdSaveOnly')?.addEventListener('click', () => submitInline(false));
@@ -2806,10 +3165,11 @@ function renderPanel(force = false) {
     root.querySelector('#panelPwdCancel')?.addEventListener('click', () => {
       state.panelShowPwd = false;
       state.panelPwdVal = '';
-      renderPanel();
+      renderPanel(true);
     });
   }
 
+  // Connection tab bindings
   root.querySelectorAll('.panel-conn-row[data-pid]').forEach((row) => {
     const pid = row.dataset.pid;
     row.querySelector('[data-act="switch"]')?.addEventListener('click', () => {
@@ -2821,20 +3181,69 @@ function renderPanel(force = false) {
     state.panelConnsExpanded = !state.panelConnsExpanded;
     renderPanel(true);
   });
+  root.querySelector('#panelDisconnectAll')?.addEventListener('click', async () => {
+    if (state.busy) return;
+    state.busy = true;
+    renderPanel();
+    try {
+      await api('POST', '/api/disconnect');
+      await refreshStatus();
+      showToast(t('已断开全部隧道'), 'ok');
+    } catch (err) {
+      showToast(err.message, 'err', 4000);
+    } finally {
+      state.busy = false;
+      renderPanel(true);
+    }
+  });
   root.querySelector('#panelManageConns')?.addEventListener('click', () => {
     api('POST', '/api/ui/open-main', { view: 'connection' });
   });
   root.querySelector('#panelCopyAddr')?.addEventListener('click', async () => {
-    if (await copyText(listenAddr)) showToast(`已复制 ${listenAddr}`, 'ok');
+    if (await copyText(listenAddr)) showToast(t('已复制 {addr}', { addr: listenAddr }), 'ok');
   });
-  root.querySelector('#panelCopySnip')?.addEventListener('click', async () => {
-    await refreshProxySnippet();
-    if (await copyText(state.proxySnippet)) showToast('已复制代理配置片段', 'ok');
+  root.querySelector('#panelPwdQuickLink')?.addEventListener('click', () => {
+    state.panelShowPwd = !state.panelShowPwd;
+    if (state.panelShowPwd) state.panelPwdVal = '';
+    renderPanel(true);
+    if (state.panelShowPwd) document.getElementById('panelPwdInput')?.focus();
   });
-  root.querySelector('#panelOpenMain')?.addEventListener('click', () => api('POST', '/api/ui/open-main', { view: '' }));
+
+  // Usage tab bindings
+  root.querySelector('#panelResetStats')?.addEventListener('click', resetStats);
+  root.querySelector('#panelOpenActivity')?.addEventListener('click', () => {
+    api('POST', '/api/ui/open-main', { view: 'activity' });
+  });
+
+  // Logs tab bindings
+  root.querySelector('#panelOpenLogs')?.addEventListener('click', () => {
+    api('POST', '/api/ui/open-main', { view: 'logs' });
+  });
+  root.querySelector('#panelLogCopy')?.addEventListener('click', async () => {
+    const rows = panelFilteredLogs();
+    if (rows.length === 0) {
+      showToast(t('暂无可复制的日志'), 'warn');
+      return;
+    }
+    const txt = rows.map((e) => `[${e.timestamp}] [${e.level}] ${e.message}`).join('\n');
+    if (await copyText(txt)) showToast(t('已复制日志到剪贴板'), 'ok');
+  });
+  root.querySelector('#panelLogClear')?.addEventListener('click', async () => {
+    await api('POST', '/api/logs/clear');
+    state.logs = [];
+    renderPanel();
+    showToast(t('已清空日志'), 'ok');
+  });
+
+  // Footer quit button
   root.querySelector('#panelQuit')?.addEventListener('click', () => api('POST', '/api/ui/quit', { force: true }));
 
-  bindSegs(root, { 'panel-mode': (v) => setRoutingMode(v) });
+  bindSegs(root, {
+    'panel-mode': (v) => setRoutingMode(v),
+    'panel-usage-metric': (v) => { state.panelUsageMetric = v; renderPanel(true); },
+    'panel-log-level': (v) => { state.panelLogLevel = v; renderPanel(true); },
+  });
+  bindHelpPopover(root.querySelector('#panelModeHelp'), renderRoutingModeHelpHTML);
   fitPanelSoon();
 }
 
@@ -2958,8 +3367,18 @@ function openQuickPasswordModal(initialProfileID) {
 
 function openProfileEditorModal(draft, isNew) {
   let showPwd = false;
+  let connectOnSave = false;
   draft.protocol = normalizeProtocol(draft.protocol);
   let acAuthMode = String(draft.cookie || '').trim() ? 'cookie' : 'creds';
+
+  const closeLabel = currentLang() === 'en' ? 'Close' : '关闭';
+
+  const updateCrumbName = () => {
+    state.profileDetailCrumb = isNew
+      ? (draft.name.trim() || t('新建配置'))
+      : (draft.name.trim() || t('未命名配置'));
+    updateCrumb();
+  };
 
   const renderBody = (dlg) => {
     const isAC = draft.protocol === 'anyconnect';
@@ -2976,131 +3395,255 @@ function openProfileEditorModal(draft, isNew) {
         ];
     const curAuth = isAC ? acAuthMode : (draft.auth_mode || 'eap');
     const authLabel = (authOpts.find((o) => o.value === curAuth) || authOpts[0]).label;
+    const protoSub = isAC ? 'Cisco AnyConnect' : 'IKEv2 VPN';
+    const profiles = state.config?.profiles || [];
+    const canDelete = profiles.length > 1;
+    const supportsPwd = profileSupportsPassword(draft);
+    const fresh = passwordFreshness(draft.password_updated_at);
+    const headTitle = draft.name.trim() || (isNew ? t('新建配置') : t('未命名配置'));
+
+    const syncLive = () => {
+      const tileEl = dlg.querySelector('#peHeadTile');
+      const metaEl = dlg.querySelector('#peLiveMeta');
+      const swEl = dlg.querySelector('#peSwitch');
+      const errEl = dlg.querySelector('#peConnErr');
+      if (!tileEl || !metaEl || !swEl || !errEl) return;
+
+      if (isNew) {
+        tileEl.className = `ic-tile sm${connectOnSave ? ' accent' : ''}`;
+        tileEl.innerHTML = ICONS.shield;
+        metaEl.className = 'profile-live-meta';
+        metaEl.textContent = connectOnSave ? t('保存后立即连接') : '';
+        metaEl.title = metaEl.textContent;
+        swEl.classList.toggle('on', connectOnSave);
+        swEl.setAttribute('aria-checked', String(connectOnSave));
+        swEl.disabled = false;
+        errEl.hidden = true;
+        errEl.textContent = '';
+        return;
+      }
+
+      const cs = connStatus(draft.id);
+      const liveConn = cs.state === 'connected';
+      const liveDial = cs.state === 'connecting';
+      const liveErr = cs.state === 'error';
+      const swOn = liveConn || liveDial || liveErr;
+
+      tileEl.className = `ic-tile sm${liveConn ? ' green' : liveDial ? ' amber' : liveErr ? ' red' : ''}`;
+      tileEl.innerHTML = liveConn ? ICONS.shieldCheck : ICONS.shield;
+
+      if (liveConn) {
+        metaEl.className = 'profile-live-meta connected';
+        metaEl.textContent = cs.local_ip ? `${t('已连接')} · ${cs.local_ip}` : t('已连接');
+      } else if (liveDial) {
+        metaEl.className = 'profile-live-meta connecting';
+        metaEl.textContent = t('连接中...');
+      } else if (liveErr) {
+        metaEl.className = 'profile-live-meta error';
+        metaEl.textContent = t('连接失败');
+      } else {
+        metaEl.className = 'profile-live-meta';
+        metaEl.textContent = draft.server || '';
+      }
+      metaEl.title = liveErr ? (cs.last_error || metaEl.textContent) : metaEl.textContent;
+
+      swEl.classList.toggle('on', swOn);
+      swEl.setAttribute('aria-checked', String(swOn));
+      swEl.disabled = !!state.busy;
+
+      if (liveErr && cs.last_error) {
+        errEl.hidden = false;
+        errEl.textContent = cs.last_error;
+      } else {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+    };
+
     dlg.innerHTML = `
-      <div class="ehead">
-        <div>
-          <h2>${isNew ? '新建连接配置' : '编辑连接配置'}</h2>
-          <p>配置独立的 VPN 协议、服务器凭据与双线路出口网卡</p>
+      <div class="ehead profile-head">
+        <div class="profile-head-left">
+          <button type="button" class="text sm profile-back" id="peBack">${ICONS.chevLeft}<span>${esc(t('连接'))}</span></button>
+          <div class="ic-tile sm" id="peHeadTile">${ICONS.shield}</div>
+          <div class="profile-head-title">
+            <span class="profile-title" id="peHeadName">${esc(headTitle)}</span>
+            <span class="profile-sub" id="peHeadSub">${esc(protoSub)}</span>
+          </div>
         </div>
-        <button type="button" class="icon" id="peClose">${ICONS.close}</button>
+        <div class="profile-head-right">
+          <span class="profile-live-meta" id="peLiveMeta"></span>
+          <button type="button" class="lib-switch" id="peSwitch" role="switch" aria-checked="false" aria-label="${esc(t(isNew ? '保存后自动连接' : '连接或断开此隧道'))}" title="${esc(t(isNew ? '保存后自动连接' : '连接或断开此隧道'))}"><i></i></button>
+        </div>
       </div>
-      <div class="ebody">
-        <div class="row-head">
-          <span class="label">协议</span>
-          <div class="form-inline" style="gap:8px;flex:none">
+
+      <div class="ebody profile-body">
+        <div class="profile-err-banner" id="peConnErr" hidden></div>
+
+        <div class="detail-form">
+          <label for="peName">名称</label>
+          <div class="detail-field">
+            <input type="text" class="field-in" id="peName" placeholder="例如：公司主线 / 备用网关" value="${esc(draft.name)}">
+          </div>
+
+          <label class="detail-label-seg">协议</label>
+          <div class="detail-field">
             ${renderSegsHTML('pe-proto', [
               { value: 'ikev2', label: 'IKEv2' },
               { value: 'anyconnect', label: 'AnyConnect' },
             ], draft.protocol)}
           </div>
-        </div>
 
-        <div class="form-grid">
-          <label for="peName">配置名称</label>
-          <input type="text" class="field-in" id="peName" placeholder="例如：公司主线 / 备用网关" value="${esc(draft.name)}">
-
-          <label for="peServer">服务器地址</label>
-          <input type="text" class="field-in mono" id="peServer" placeholder="${isAC ? 'vpn.example.com 或 vpn.example.com:443' : 'vpn.example.com 或 IP（默认端口 500）'}" value="${esc(draft.server)}">
+          <label for="peServer">服务器</label>
+          <div class="detail-field">
+            <input type="text" class="field-in mono" id="peServer" placeholder="${isAC ? 'vpn.example.com 或 vpn.example.com:443' : 'vpn.example.com 或 IP（默认端口 500）'}" value="${esc(draft.server)}">
+            <span class="detail-hint">${isAC ? '默认使用 HTTPS 443 端口；自定义端口请写成 host:port。' : '默认端口 500 / NAT-T 4500，支持域名或 IP。'}</span>
+          </div>
 
           <label>认证方式</label>
-          <button type="button" class="pick-btn" id="peAuthPick">
-            <span>${esc(authLabel)}</span>${ICONS.chevDown}
-          </button>
+          <div class="detail-field">
+            <button type="button" class="pick-btn" id="peAuthPick">
+              <span>${esc(authLabel)}</span>${ICONS.chevDown}
+            </button>
+          </div>
 
           ${
             isAC
               ? `<label for="peGroup">连接组</label>
-                 <input type="text" class="field-in" id="peGroup" placeholder="留空使用服务端默认组（可选）" value="${esc(draft.auth_group || '')}">
+                 <div class="detail-field">
+                   <input type="text" class="field-in" id="peGroup" placeholder="留空使用服务端默认组（可选）" value="${esc(draft.auth_group || '')}">
+                 </div>
                  ${
                    isCookie
                      ? `<label for="peCookie">Session Cookie</label>
-                        <div style="display:flex;flex-direction:column;gap:5px">
+                        <div class="detail-field">
                           <div class="form-inline">
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in mono" id="peCookie" placeholder="粘贴 webvpn Cookie 值" value="${esc(draft.cookie || '')}">
-                            <button type="button" class="text action icon-only" id="peEye">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏内容' : '显示内容'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
-                          <span class="page-desc">适用于企业 SSO / SAML / 2FA 登录后提取的 webvpn Cookie。</span>
+                          <span class="detail-hint">适用于企业 SSO / SAML / 2FA 登录后提取的 webvpn Cookie。</span>
                         </div>`
                      : `<label for="peUser">用户名</label>
-                        <input type="text" class="field-in" id="peUser" placeholder="AnyConnect 账号" value="${esc(draft.username || '')}">
+                        <div class="detail-field">
+                          <input type="text" class="field-in" id="peUser" placeholder="AnyConnect 账号" value="${esc(draft.username || '')}">
+                        </div>
                         <label for="pePwd">密码</label>
-                        <div class="form-inline">
-                          <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="AnyConnect 密码" value="${esc(draft.password || '')}">
-                          <button type="button" class="text action icon-only" id="peEye">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                        <div class="detail-field">
+                          <div class="form-inline">
+                            <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="AnyConnect 密码" value="${esc(draft.password || '')}">
+                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                          </div>
+                          ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
                  }`
               : `<label for="peRemote">远程 ID</label>
-                 <input type="text" class="field-in mono" id="peRemote" placeholder="通常为服务器域名" value="${esc(draft.remote_id)}">
+                 <div class="detail-field">
+                   <input type="text" class="field-in mono" id="peRemote" placeholder="通常为服务器域名" value="${esc(draft.remote_id)}">
+                 </div>
 
                  <label for="peLocal">本地 ID</label>
-                 <input type="text" class="field-in mono" id="peLocal" placeholder="${isPSK ? 'PSK 模式必填' : '留空自动使用用户名'}" value="${esc(draft.local_id)}">
+                 <div class="detail-field">
+                   <input type="text" class="field-in mono" id="peLocal" placeholder="${isPSK ? 'PSK 模式必填' : '留空自动使用用户名'}" value="${esc(draft.local_id)}">
+                 </div>
 
                  ${
                    !isPSK
                      ? `<label for="peUser">用户名</label>
-                        <input type="text" class="field-in" id="peUser" placeholder="IKEv2 账号" value="${esc(draft.username)}">
+                        <div class="detail-field">
+                          <input type="text" class="field-in" id="peUser" placeholder="IKEv2 账号" value="${esc(draft.username)}">
+                        </div>
                         <label for="pePwd">密码</label>
-                        <div class="form-inline">
-                          <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="IKEv2 密码" value="${esc(draft.password)}">
-                          <button type="button" class="text action icon-only" id="peEye">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                        <div class="detail-field">
+                          <div class="form-inline">
+                            <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="IKEv2 密码" value="${esc(draft.password)}">
+                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                          </div>
+                          ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
                      : `<label for="pePsk">共享密钥</label>
-                        <input type="password" class="field-in" id="pePsk" placeholder="Pre-Shared Key" value="${esc(draft.psk)}">`
+                        <div class="detail-field">
+                          <div class="form-inline">
+                            <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePsk" placeholder="Pre-Shared Key" value="${esc(draft.psk)}">
+                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密钥' : '显示密钥'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                          </div>
+                        </div>`
                  }`
           }
 
           <label for="peCA">CA 证书</label>
-          <div class="form-inline">
-            <input type="text" class="field-in mono" id="peCA" placeholder="留空使用系统根证书" value="${esc(draft.ca_cert_path)}">
-            <button type="button" class="text action app-only" id="pePickCA">选择...</button>
+          <div class="detail-field">
+            <div class="form-inline">
+              <input type="text" class="field-in mono" id="peCA" placeholder="留空使用系统根证书" value="${esc(draft.ca_cert_path)}">
+              <button type="button" class="text action app-only" id="pePickCA">选择...</button>
+            </div>
           </div>
-        </div>
 
-        <div class="row-head" style="margin-top:6px">
-          <span class="label">线路网卡与隧道参数</span>
-          <button type="button" class="text action sm" id="peRefreshIf">${ICONS.refresh}<span>刷新网卡</span></button>
-        </div>
+          <div class="detail-sep" aria-hidden="true"></div>
 
-        <div class="form-grid">
           <label>出口网卡</label>
-          <button type="button" class="pick-btn" id="peIfPick">
-            <span>${esc(draft.outbound_interface ? ifaceLabel(draft.outbound_interface) : '自动（跟随系统默认路由）')}</span>${ICONS.chevDown}
-          </button>
+          <div class="detail-field">
+            <div class="form-inline">
+              <button type="button" class="pick-btn" id="peIfPick">
+                <span>${esc(draft.outbound_interface ? ifaceLabel(draft.outbound_interface) : '自动（跟随系统默认路由）')}</span>${ICONS.chevDown}
+              </button>
+              <button type="button" class="text action icon-only" id="peRefreshIf" title="刷新网卡">${ICONS.refresh}</button>
+            </div>
+          </div>
 
           <label for="peDNS">隧道 DNS</label>
-          <input type="text" class="field-in mono" id="peDNS" placeholder="留空自动使用 VPN 下发 DNS" value="${esc(draft.dns_override)}">
+          <div class="detail-field">
+            <input type="text" class="field-in mono" id="peDNS" placeholder="留空自动使用 VPN 下发 DNS" value="${esc(draft.dns_override)}">
+          </div>
 
           <label for="peMTU">MTU</label>
-          <input type="number" class="field-in mono" id="peMTU" style="width:110px" min="1200" max="1500" value="${esc(draft.mtu || 1400)}">
+          <div class="detail-field">
+            <div class="detail-mtu-row">
+              <input type="number" class="field-in mono" id="peMTU" min="1200" max="1500" value="${esc(draft.mtu || 1400)}">
+              <span class="detail-hint">建议 1200–1500（默认 1400）</span>
+            </div>
+          </div>
 
           <label>高级选项</label>
-          <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--fg-2)">
-            <label style="display:inline-flex;align-items:center;gap:6px;text-align:left">
-              <button type="button" class="lib-switch${draft.auto_reconnect ? ' on' : ''}" id="peAutoRec" role="switch" aria-checked="${draft.auto_reconnect}"><i></i></button>
-              断线自动重连
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;text-align:left">
-              <button type="button" class="lib-switch${draft.request_ipv6 ? ' on' : ''}" id="peIPv6" role="switch" aria-checked="${draft.request_ipv6}"><i></i></button>
-              请求 IPv6
-            </label>
+          <div class="detail-checks">
+            <div class="detail-check">
+              <button type="button" class="lib-switch sm${draft.auto_reconnect ? ' on' : ''}" id="peAutoRec" role="switch" aria-checked="${!!draft.auto_reconnect}" aria-label="断线自动重连"><i></i></button>
+              <span>断线自动重连</span>
+            </div>
+            <div class="detail-check">
+              <button type="button" class="lib-switch sm${draft.request_ipv6 ? ' on' : ''}" id="peIPv6" role="switch" aria-checked="${!!draft.request_ipv6}" aria-label="请求 IPv6"><i></i></button>
+              <span>请求 IPv6</span>
+            </div>
             ${
               isAC
-                ? `<label style="display:inline-flex;align-items:center;gap:6px;text-align:left">
-                    <button type="button" class="lib-switch${draft.insecure_skip_verify ? ' on' : ''}" id="peSkipTLS" role="switch" aria-checked="${!!draft.insecure_skip_verify}"><i></i></button>
-                    跳过证书校验
-                  </label>`
+                ? `<div class="detail-check">
+                    <button type="button" class="lib-switch sm${draft.insecure_skip_verify ? ' on' : ''}" id="peSkipTLS" role="switch" aria-checked="${!!draft.insecure_skip_verify}" aria-label="跳过证书校验"><i></i></button>
+                    <span>跳过证书校验</span>
+                  </div>`
                 : ''
             }
           </div>
         </div>
+
         <div class="form-err" id="peErr"></div>
       </div>
-      <div class="ebar">
-        <button type="button" class="text action" id="peCancel">取消</button>
-        <button type="button" class="text action" id="peSave">保存</button>
-        <button type="button" class="text primary" id="peSaveConn">保存并启用连接</button>
+
+      <div class="ebar profile-foot">
+        <div class="ebar-left">
+          ${
+            isNew
+              ? ''
+              : `<button type="button" class="text danger-text" id="peDelete" ${canDelete ? '' : `disabled title="${esc(t('至少保留一个配置'))}"`}>${esc(t('移除'))}</button>
+                 <button type="button" class="text" id="peDuplicate">${esc(t('复制'))}</button>`
+          }
+        </div>
+        <div class="ebar-right">
+          <button type="button" class="text" id="peCancel">${esc(closeLabel)}</button>
+          <button type="button" class="text primary" id="peSave">${esc(t('保存'))}</button>
+        </div>
       </div>
     `;
+
+    activeProfileDetailSync = syncLive;
+    syncLive();
 
     const syncInputs = () => {
       draft.name = dlg.querySelector('#peName')?.value ?? draft.name;
@@ -3180,10 +3723,54 @@ function openProfileEditorModal(draft, isNew) {
       if (connectNow) await setProfileConnected(draft.id, true, { reconnect: true });
     };
 
-    dlg.querySelector('#peClose')?.addEventListener('click', closeModal);
+    dlg.querySelector('#peName')?.addEventListener('input', (e) => {
+      draft.name = e.target.value;
+      const headName = dlg.querySelector('#peHeadName');
+      if (headName) headName.textContent = draft.name.trim() || (isNew ? t('新建配置') : t('未命名配置'));
+      updateCrumbName();
+    });
+
+    dlg.querySelector('#peSwitch')?.addEventListener('click', () => {
+      if (isNew) {
+        connectOnSave = !connectOnSave;
+        syncLive();
+        return;
+      }
+      const on = isProfileLive(draft.id);
+      setProfileConnected(draft.id, !on);
+    });
+
+    dlg.querySelector('#peBack')?.addEventListener('click', closeModal);
     dlg.querySelector('#peCancel')?.addEventListener('click', closeModal);
-    dlg.querySelector('#peSave')?.addEventListener('click', () => persist(false));
-    dlg.querySelector('#peSaveConn')?.addEventListener('click', () => persist(true));
+    dlg.querySelector('#peSave')?.addEventListener('click', () => persist(isNew && connectOnSave));
+
+    dlg.querySelector('#peDelete')?.addEventListener('click', async () => {
+      if (isNew || (state.config?.profiles || []).length <= 1) return;
+      const next = structuredClone(state.config);
+      const target = next.profiles.find((x) => x.id === draft.id);
+      const wasActive = next.active_profile_id === draft.id;
+      next.profiles = next.profiles.filter((x) => x.id !== draft.id);
+      if (wasActive) {
+        next.active_profile_id = next.profiles[0]?.id || '';
+      }
+      const ok = await saveConfig(next, { notice: `已移除配置「${target?.name || draft.name}」` });
+      if (ok) closeModal();
+    });
+
+    dlg.querySelector('#peDuplicate')?.addEventListener('click', async () => {
+      if (isNew) return;
+      const next = structuredClone(state.config);
+      const orig = next.profiles.find((x) => x.id === draft.id) || draft;
+      const copyName = `${orig.name || t('未命名配置')} 副本`;
+      next.profiles.push({
+        ...orig,
+        id: `p-${Math.random().toString(16).slice(2, 10)}`,
+        name: copyName,
+        enabled: false,
+      });
+      const ok = await saveConfig(next, { notice: `已复制配置「${copyName}」` });
+      if (ok) closeModal();
+    });
 
     bindSegs(dlg, {
       'pe-proto': (v) => { syncInputs(); draft.protocol = v; renderBody(dlg); },
@@ -3240,7 +3827,17 @@ function openProfileEditorModal(draft, isNew) {
     });
   };
 
-  openModal('', { onMount: renderBody });
+  updateCrumbName();
+  openModal('', {
+    modalClass: 'detail-modal',
+    dialogClass: 'profile-dialog',
+    onMount: renderBody,
+    onClose: () => {
+      activeProfileDetailSync = null;
+      state.profileDetailCrumb = '';
+      updateCrumb();
+    },
+  });
 }
 
 // ---- Helper: Bind Segmented Controls ----
@@ -3262,6 +3859,7 @@ function initChrome() {
     document.body.classList.remove('window', 'side-nav');
     document.body.classList.add('panel');
     document.getElementById('panelRoot').hidden = false;
+    window.addEventListener('resize', syncPanelScrollClass);
     return;
   }
 

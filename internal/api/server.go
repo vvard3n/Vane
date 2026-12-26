@@ -41,6 +41,7 @@ func NewServer(mgr *tunnel.Manager, token string) *Server {
 	s.mux.HandleFunc("/api/proxy-config", s.auth(s.handleProxyConfig))
 	s.mux.HandleFunc("/api/rulesets", s.auth(s.handleRuleSets))
 	s.mux.HandleFunc("/api/rulesets/refresh", s.auth(s.handleRuleSetsRefresh))
+	s.mux.HandleFunc("/api/rules/hits/reset", s.auth(s.handleRuleHitsReset))
 	return s
 }
 
@@ -248,6 +249,15 @@ func (s *Server) handleStatsReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mgr.ResetStats()
+	writeJSON(w, http.StatusOK, s.mgr.Status())
+}
+
+func (s *Server) handleRuleHitsReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	s.mgr.ResetRuleHits()
 	writeJSON(w, http.StatusOK, s.mgr.Status())
 }
 

@@ -22,13 +22,10 @@ import (
 )
 
 const (
-	panelWidth    = 348
-	panelMinH     = 260
-	panelDefaultH = 440
-	mainMinW      = 920
-	mainMinH      = 620
-	mainDefaultW  = 1060
-	mainDefaultH  = 690
+	mainMinW     = 920
+	mainMinH     = 620
+	mainDefaultW = 1060
+	mainDefaultH = 690
 )
 
 type desktopHost struct {
@@ -99,31 +96,15 @@ func (h *desktopHost) HidePanel() {
 }
 
 func (h *desktopHost) FitPanel(height int) {
-	if height < panelMinH {
-		height = panelMinH
-	}
 	application.InvokeSync(func() {
 		if h.panel == nil {
 			return
 		}
-		maxH := 640
+		workAreaH := 0
 		if s, err := h.panel.GetScreen(); err == nil && s != nil && s.WorkArea.Height > 0 {
-			if avail := s.WorkArea.Height - 28; avail > panelMinH && avail < maxH {
-				maxH = avail
-			}
+			workAreaH = s.WorkArea.Height
 		}
-		if height > maxH {
-			height = maxH
-		}
-		z := float64(h.textSize.Load()) / 100.0
-		if z <= 0 {
-			z = 1.0
-		}
-		w := int(float64(panelWidth) * z)
-		scaledH := int(float64(height) * z)
-		if scaledH > maxH {
-			scaledH = maxH
-		}
+		w, scaledH := clampPanelSize(height, workAreaH, int(h.textSize.Load()))
 		if int(h.panelH.Swap(int64(scaledH))) == scaledH {
 			return
 		}

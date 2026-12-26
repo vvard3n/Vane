@@ -239,3 +239,51 @@ func TestRuleSetsAPI(t *testing.T) {
 		t.Fatalf("unexpected GET /api/rulesets: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRuleHitsResetAPI(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-KEYWORD", Value: "corp", Enabled: true},
+	}
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	mgr.Decide("git.corp.local")
+	if hits := mgr.Status().RuleHits; len(hits) != 1 || hits[0] != 1 {
+		t.Fatalf("expected initial hit count [1], got %v", hits)
+	}
+
+	const tok = "tok-hits"
+	srv := NewServer(mgr, tok)
+
+	// GET must return 405
+	req := httptest.NewRequest(http.MethodGet, "/api/rules/hits/reset", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET /api/rules/hits/reset, got %d", rec.Code)
+	}
+
+	// POST resets hit counters and returns updated status snapshot
+	req = httptest.NewRequest(http.MethodPost, "/api/rules/hits/reset", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /api/rules/hits/reset, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var st tunnel.StatusSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if len(st.RuleHits) != 1 || st.RuleHits[0] != 0 {
+		t.Fatalf("expected reset rule_hits [0], got %v", st.RuleHits)
+	}
+}

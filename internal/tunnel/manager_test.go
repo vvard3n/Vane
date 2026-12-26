@@ -626,3 +626,53 @@ func TestManagerRuleSetRoutingAndRefresh(t *testing.T) {
 		t.Fatalf("expected offline disk cache to match immediately, got %+v", dec2)
 	}
 }
+
+func TestManagerRuleHitsPreserveAndReset(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeSplitRules
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN-KEYWORD", Value: "alpha", Enabled: true},
+		{Type: "DOMAIN-SUFFIX", Value: "beta.internal", Enabled: true},
+		{Type: "IP-CIDR", Value: "10.10.0.0/16", Enabled: true},
+	}
+
+	mgr, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	mgr.Decide("alpha.test")
+	mgr.Decide("sub.alpha.test")
+	mgr.Decide("api.beta.internal")
+	mgr.Decide("unmatched.example")
+
+	st := mgr.Status()
+	if len(st.RuleHits) != 3 || st.RuleHits[0] != 2 || st.RuleHits[1] != 1 || st.RuleHits[2] != 0 {
+		t.Fatalf("unexpected RuleHits: %v", st.RuleHits)
+	}
+
+	// Editing a comment and deleting an unrelated rule keeps unchanged rules' hit counts.
+	next := mgr.Config()
+	next.Rules = []config.Rule{
+		{Type: "DOMAIN-KEYWORD", Value: "alpha", Comment: "updated comment", Enabled: true},
+		{Type: "DOMAIN-SUFFIX", Value: "beta.internal", Enabled: true},
+		{Type: "DOMAIN", Value: "gamma.internal", Enabled: true},
+	}
+	if err := mgr.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	st = mgr.Status()
+	if len(st.RuleHits) != 3 || st.RuleHits[0] != 2 || st.RuleHits[1] != 1 || st.RuleHits[2] != 0 {
+		t.Fatalf("expected RuleHits preserved after update, got %v", st.RuleHits)
+	}
+
+	// Reset zeroes all counters.
+	mgr.ResetRuleHits()
+	st = mgr.Status()
+	if len(st.RuleHits) != 3 || st.RuleHits[0] != 0 || st.RuleHits[1] != 0 || st.RuleHits[2] != 0 {
+		t.Fatalf("expected RuleHits reset to zero, got %v", st.RuleHits)
+	}
+}

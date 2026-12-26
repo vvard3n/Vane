@@ -12,6 +12,7 @@ export const ACCENTS = [
 ];
 
 export const ICONS = {
+  vaneLogo: `<svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 5 10 14.8"/><path d="M15.4 5 10 14.8" opacity=".68"/></g></svg>`,
   shield: `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.8 13 3.7v4.1c0 3-2.1 5.4-5 6.4-2.9-1-5-3.4-5-6.4V3.7Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/></svg>`,
   shieldCheck: `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.8 13 3.7v4.1c0 3-2.1 5.4-5 6.4-2.9-1-5-3.4-5-6.4V3.7Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M5.8 8.1 7.3 9.6 10.4 6.4" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   key: `<svg viewBox="0 0 16 16" width="13.5" height="13.5" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="8" r="2.5"/><path d="M8 8h6M11.5 8v2.3M13.5 8v1.6"/></g></svg>`,
@@ -35,6 +36,8 @@ export const ICONS = {
   clipboard: `<svg viewBox="0 0 16 16" width="12.5" height="12.5" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="10.5" rx="1.5"/><path d="M6 3.5V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v.7"/></g></svg>`,
   sliders: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5h7.2M12.5 5h1M2.5 11h1.5M6.8 11h6.7"/><circle cx="11.1" cy="5" r="1.4"/><circle cx="5.4" cy="11" r="1.4"/></g></svg>`,
   info: `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.5v3.5M8 5.2h.01"/></g></svg>`,
+  helpCircle: `<svg viewBox="0 0 16 16" width="13.5" height="13.5" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5"/><path d="M8 11.7h.01"/></g></svg>`,
+  chevLeft: `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M10 4 6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   chevRight: `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   rotateCw: `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   listManage: `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M6.2 4h7.3M6.2 8h7.3M6.2 12h7.3"/><path d="M2.6 4h.6M2.6 8h.6M2.6 12h.6"/></g></svg>`,
@@ -59,6 +62,25 @@ export function splitBytes(bytes) {
 export function formatBytes(bytes) {
   const [v, u] = splitBytes(bytes);
   return `${v} ${u}`;
+}
+
+export function buildTerminalProxyCommand(listenAddr, osName = 'darwin') {
+  const raw = String(listenAddr || '').trim() || '127.0.0.1:10808';
+  let addr = raw;
+  if (raw.startsWith(':')) {
+    addr = `127.0.0.1${raw}`;
+  } else if (raw.startsWith('0.0.0.0:')) {
+    addr = `127.0.0.1:${raw.slice('0.0.0.0:'.length)}`;
+  } else if (raw.startsWith('[::]:')) {
+    addr = `127.0.0.1:${raw.slice('[::]:'.length)}`;
+  } else if (raw.startsWith('::')) {
+    const rest = raw.slice(2);
+    addr = rest.startsWith(':') ? `127.0.0.1${rest}` : '127.0.0.1:10808';
+  }
+  if (osName === 'windows') {
+    return `$env:HTTP_PROXY="http://${addr}"; $env:HTTPS_PROXY="http://${addr}"; $env:ALL_PROXY="socks5://${addr}"`;
+  }
+  return `export https_proxy=http://${addr} http_proxy=http://${addr} all_proxy=socks5://${addr}`;
 }
 
 export function splitRate(bps) {
@@ -233,10 +255,145 @@ export async function pasteText() {
   }
 }
 
+// Custom Help Popover (hover / focus / click)
+let activeHelp = null;
+let helpCloseTimer = null;
+
+function cancelHelpClose() {
+  if (helpCloseTimer) {
+    clearTimeout(helpCloseTimer);
+    helpCloseTimer = null;
+  }
+}
+
+function scheduleHelpClose(delayMs = 140) {
+  cancelHelpClose();
+  helpCloseTimer = setTimeout(() => {
+    helpCloseTimer = null;
+    closeHelpPopover();
+  }, delayMs);
+}
+
+export function closeHelpPopover() {
+  cancelHelpClose();
+  if (!activeHelp) return;
+  const { el, anchor, cleanup } = activeHelp;
+  cleanup();
+  el.remove();
+  if (anchor) {
+    anchor.classList.remove('open');
+    anchor.setAttribute('aria-expanded', 'false');
+  }
+  activeHelp = null;
+}
+
+function openHelpPopover(anchor, getHTML) {
+  cancelHelpClose();
+  if (activeHelp && activeHelp.anchor === anchor) return;
+  closeHelpPopover();
+
+  const layer = document.getElementById('popLayer');
+  if (!layer || !anchor) return;
+
+  const pop = document.createElement('div');
+  pop.className = 'help-pop';
+  pop.setAttribute('role', 'tooltip');
+  pop.innerHTML = typeof getHTML === 'function' ? getHTML() : String(getHTML || '');
+  layer.appendChild(pop);
+
+  anchor.classList.add('open');
+  anchor.setAttribute('aria-expanded', 'true');
+
+  const margin = 8;
+  const gap = 6;
+  const ar = anchor.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  const left = Math.max(margin, Math.min(ar.left, window.innerWidth - pr.width - margin));
+  const spaceBelow = window.innerHeight - ar.bottom - margin;
+  const spaceAbove = ar.top - margin;
+
+  let top = ar.bottom + gap;
+  if (spaceBelow >= pr.height + gap) {
+    pop.dataset.pos = 'bottom';
+  } else if (spaceAbove >= pr.height + gap || spaceAbove > spaceBelow) {
+    if (pr.height > spaceAbove - gap) {
+      pop.style.maxHeight = `${Math.max(120, spaceAbove - gap)}px`;
+    }
+    const finalH = pop.getBoundingClientRect().height;
+    top = Math.max(margin, ar.top - finalH - gap);
+    pop.dataset.pos = 'top';
+  } else {
+    pop.style.maxHeight = `${Math.max(120, spaceBelow - gap)}px`;
+    top = ar.bottom + gap;
+    pop.dataset.pos = 'bottom';
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  const onEnter = () => cancelHelpClose();
+  const onLeave = () => scheduleHelpClose(140);
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      const focusInside = pop.contains(document.activeElement);
+      closeHelpPopover();
+      if (focusInside) anchor.focus();
+    }
+  };
+  const onDown = (e) => {
+    if (!pop.contains(e.target) && !anchor.contains(e.target)) closeHelpPopover();
+  };
+  const onResize = () => closeHelpPopover();
+  const onScroll = (e) => {
+    if (!pop.contains(e.target)) closeHelpPopover();
+  };
+
+  pop.addEventListener('mouseenter', onEnter);
+  pop.addEventListener('mouseleave', onLeave);
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('mousedown', onDown, true);
+  window.addEventListener('resize', onResize);
+  window.addEventListener('scroll', onScroll, true);
+
+  activeHelp = {
+    el: pop,
+    anchor,
+    cleanup: () => {
+      pop.removeEventListener('mouseenter', onEnter);
+      pop.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+    },
+  };
+}
+
+export function bindHelpPopover(anchor, getHTML) {
+  if (!anchor) return;
+  anchor.addEventListener('mouseenter', () => openHelpPopover(anchor, getHTML));
+  anchor.addEventListener('mouseleave', () => scheduleHelpClose(140));
+  anchor.addEventListener('focus', () => openHelpPopover(anchor, getHTML));
+  anchor.addEventListener('blur', (e) => {
+    if (activeHelp && activeHelp.anchor === anchor && activeHelp.el.contains(e.relatedTarget)) return;
+    if (activeHelp && activeHelp.anchor === anchor && activeHelp.el.matches(':hover')) return;
+    closeHelpPopover();
+  });
+  anchor.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeHelp && activeHelp.anchor === anchor) {
+      closeHelpPopover();
+    } else {
+      openHelpPopover(anchor, getHTML);
+    }
+  });
+}
+
 // Custom Popover Menu (Magpie rule: NO native <select>)
 let activeMenu = null;
 
 export function closeMenus() {
+  closeHelpPopover();
   if (!activeMenu) return;
   const { el, anchor, cleanup } = activeMenu;
   cleanup();
@@ -406,18 +563,30 @@ export function openMenu(anchor, items, currentVal, onSelect, opts = {}) {
 
 // Modal manager
 let modalEscHandler = null;
-export function openModal(html, { narrow = false, onMount = null } = {}) {
+let modalOnClose = null;
+export function openModal(html, { narrow = false, modalClass = '', dialogClass = '', onMount = null, onClose = null } = {}) {
   closeMenus();
+  if (modalEscHandler) {
+    window.removeEventListener('keydown', modalEscHandler);
+    modalEscHandler = null;
+  }
+  if (modalOnClose) {
+    const prevClose = modalOnClose;
+    modalOnClose = null;
+    prevClose();
+  }
   const modal = document.getElementById('modal');
-  modal.innerHTML = `<div class="dialog${narrow ? ' narrow' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  modal.className = modalClass ? `modal ${modalClass}` : 'modal';
+  const dlgCls = ['dialog', narrow ? 'narrow' : '', dialogClass].filter(Boolean).join(' ');
+  modal.innerHTML = `<div class="${dlgCls}" role="dialog" aria-modal="true">${html}</div>`;
   modal.hidden = false;
+  modalOnClose = typeof onClose === 'function' ? onClose : null;
 
   const onBackdrop = (e) => {
     if (e.target === modal) closeModal();
   };
   modal.onclick = onBackdrop;
 
-  if (modalEscHandler) window.removeEventListener('keydown', modalEscHandler);
   modalEscHandler = (e) => {
     if (e.key === 'Escape' && !activeMenu) {
       e.preventDefault();
@@ -433,9 +602,16 @@ export function closeModal() {
   const modal = document.getElementById('modal');
   if (!modal) return;
   modal.hidden = true;
+  modal.className = 'modal';
   modal.innerHTML = '';
+  modal.onclick = null;
   if (modalEscHandler) {
     window.removeEventListener('keydown', modalEscHandler);
     modalEscHandler = null;
+  }
+  if (modalOnClose) {
+    const fn = modalOnClose;
+    modalOnClose = null;
+    fn();
   }
 }

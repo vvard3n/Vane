@@ -260,3 +260,378 @@ func TestNewUIEndpointsAndValidation(t *testing.T) {
 		t.Fatalf("expected no_release, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRoutingModeHelpPopoverAssets(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+
+	fetch := func(path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	uiJS := fetch("/ui.js")
+	for _, want := range []string{"bindHelpPopover", "closeHelpPopover", "helpCircle"} {
+		if !strings.Contains(uiJS, want) {
+			t.Errorf("/ui.js missing %q", want)
+		}
+	}
+
+	appJS := fetch("/app.js")
+	for _, want := range []string{"rulesModeHelp", "panelModeHelp", "renderRoutingModeHelpHTML", "bindHelpPopover"} {
+		if !strings.Contains(appJS, want) {
+			t.Errorf("/app.js missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"mode-box-hint", "panel-mode-hint"} {
+		if strings.Contains(appJS, forbidden) {
+			t.Errorf("/app.js should not contain %q", forbidden)
+		}
+	}
+
+	appCSS := fetch("/app.css")
+	for _, want := range []string{".help-btn", ".help-pop", ".help-mode-item"} {
+		if !strings.Contains(appCSS, want) {
+			t.Errorf("/app.css missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{".mode-box-hint", ".panel-mode-hint"} {
+		if strings.Contains(appCSS, forbidden) {
+			t.Errorf("/app.css should not contain %q", forbidden)
+		}
+	}
+
+	i18nJS := fetch("/i18n.js")
+	if !strings.Contains(i18nJS, "查看分流模式说明") {
+		t.Errorf("/i18n.js missing %q", "查看分流模式说明")
+	}
+}
+
+func TestRulesFormFieldOrderMatchesTable(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /app.js: status %d", rec.Code)
+	}
+	src := rec.Body.String()
+
+	sliceBetween := func(name, startMarker, endMarker string) string {
+		t.Helper()
+		start := strings.Index(src, startMarker)
+		if start < 0 {
+			t.Fatalf("%s: start marker %q not found", name, startMarker)
+		}
+		rest := src[start:]
+		end := strings.Index(rest, endMarker)
+		if end < 0 {
+			t.Fatalf("%s: end marker %q not found", name, endMarker)
+		}
+		return rest[:end]
+	}
+
+	assertOrder := func(name, block string, markers ...string) {
+		t.Helper()
+		prev := -1
+		for _, m := range markers {
+			pos := strings.Index(block, m)
+			if pos < 0 {
+				t.Fatalf("%s: marker %q not found in block:\n%s", name, m, block)
+			}
+			if pos <= prev {
+				t.Fatalf("%s: marker %q appeared out of order (pos=%d <= prev=%d) in block:\n%s", name, m, pos, prev, block)
+			}
+			prev = pos
+		}
+	}
+
+	head := sliceBetween("header", `<div class="rule-tbl-head">`, `</div>`)
+	assertOrder("header", head, ">ID<", ">类型<", ">值<", ">连接<", "使用计数", ">注释<")
+
+	editRow := sliceBetween("edit", `<div class="rule-add-bar rule-edit-bar"`, `</div>`)
+	assertOrder("edit", editRow, "${idx + 1}", `id="ruleEditTypePick"`, `id="ruleEditValIn"`, `id="ruleEditPolicyPick"`, `id="ruleEditCommentIn"`)
+
+	displayRow := sliceBetween("display", `<div class="rule-row`, `<div class="rule-acts">`)
+	assertOrder("display", displayRow, "${idx + 1}", "${esc(r.type)}", `rule-val`, `data-role="policy"`, `data-role="hits"`, `r.comment`)
+
+	addRow := sliceBetween("add", `<div class="rule-add-bar">`, `</div>`)
+	assertOrder("add", addRow, "${rules.length + 1}", `id="ruleTypePick"`, `id="ruleValIn"`, `id="rulePolicyPick"`, `id="ruleCommentIn"`)
+
+	if strings.Contains(src, "rule-del") || strings.Contains(src, "rulesSaveBtn") {
+		t.Fatalf("/app.js should not contain rule-del or rulesSaveBtn")
+	}
+	if !strings.Contains(src, "rulesResetHitsBtn") || !strings.Contains(src, "/api/rules/hits/reset") {
+		t.Fatalf("/app.js missing rulesResetHitsBtn or /api/rules/hits/reset")
+	}
+
+	cssRec := httptest.NewRecorder()
+	h.ServeHTTP(cssRec, httptest.NewRequest(http.MethodGet, "/app.css", nil))
+	if cssRec.Code != http.StatusOK {
+		t.Fatalf("GET /app.css: status %d", cssRec.Code)
+	}
+	if strings.Contains(cssRec.Body.String(), "rule-del") {
+		t.Fatalf("/app.css should not contain rule-del")
+	}
+}
+
+func TestTrayPanelMagpieLayoutAssets(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+
+	fetch := func(path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	uiJS := fetch("/ui.js")
+	for _, want := range []string{"vaneLogo", "buildTerminalProxyCommand"} {
+		if !strings.Contains(uiJS, want) {
+			t.Errorf("/ui.js missing %q", want)
+		}
+	}
+
+	appJS := fetch("/app.js")
+	panelStart := strings.Index(appJS, "function renderPanel(")
+	if panelStart < 0 {
+		t.Fatalf("renderPanel not found in /app.js")
+	}
+	panelEnd := strings.Index(appJS[panelStart:], "// ---- Modals:")
+	if panelEnd < 0 {
+		t.Fatalf("end of renderPanel not found in /app.js")
+	}
+	panelSrc := appJS[panelStart : panelStart+panelEnd]
+
+	// Brand header & top-right icon buttons ordering
+	for _, want := range []string{
+		`class="panel-brand"`,
+		"ICONS.vaneLogo",
+		"<span>Vane</span>",
+		`data-panel-tab="connection"`,
+		`data-panel-tab="usage"`,
+		`data-panel-tab="logs"`,
+		`id="panelPwdToggle"`,
+		`id="panelCopyCmd"`,
+		`id="panelOpenMain"`,
+		`id="panelQuit"`,
+	} {
+		if !strings.Contains(panelSrc, want) {
+			t.Errorf("renderPanel missing %q", want)
+		}
+	}
+
+	// Copy terminal proxy command sits immediately to the left of Console button
+	headIdx := strings.Index(panelSrc, `<div class="panel-head">`)
+	tabsIdx := strings.Index(panelSrc, `<div class="panel-tabs"`)
+	if headIdx < 0 || tabsIdx <= headIdx {
+		t.Fatalf("panel header / tabs markers missing or out of order")
+	}
+	headBlock := panelSrc[headIdx:tabsIdx]
+	cmdPos := strings.Index(headBlock, `id="panelCopyCmd"`)
+	mainPos := strings.Index(headBlock, `id="panelOpenMain"`)
+	if cmdPos < 0 || mainPos < 0 || cmdPos >= mainPos {
+		t.Errorf("expected #panelCopyCmd to appear left of #panelOpenMain in panel header:\n%s", headBlock)
+	}
+	if strings.Contains(headBlock, `t('控制台')`) {
+		t.Errorf("expected #panelOpenMain to be icon-only without label text:\n%s", headBlock)
+	}
+
+	// Footer quit button is text-only and old copy snippet button is removed
+	footIdx := strings.Index(panelSrc, `<div class="panel-foot">`)
+	if footIdx < 0 {
+		t.Fatalf("panel-foot marker missing")
+	}
+	footBlock := panelSrc[footIdx : footIdx+200]
+	if strings.Contains(footBlock, "ICONS.power") {
+		t.Errorf("expected #panelQuit to be text-only without power icon:\n%s", footBlock)
+	}
+	if strings.Contains(panelSrc, "panelCopySnip") {
+		t.Errorf("old #panelCopySnip should be removed from renderPanel")
+	}
+
+	// Copy terminal proxy command captures e.currentTarget before awaiting copyText
+	copyIdx := strings.Index(panelSrc, `root.querySelector('#panelCopyCmd')?.addEventListener`)
+	if copyIdx < 0 {
+		t.Fatalf("#panelCopyCmd listener missing in renderPanel")
+	}
+	copyBlock := panelSrc[copyIdx : copyIdx+300]
+	capturePos := strings.Index(copyBlock, "const btn = e.currentTarget;")
+	awaitPos := strings.Index(copyBlock, "await copyText(")
+	if capturePos < 0 || awaitPos < 0 || capturePos >= awaitPos {
+		t.Errorf("expected e.currentTarget to be captured before await copyText in #panelCopyCmd:\n%s", copyBlock)
+	}
+
+	// Panel CSS defines new layout classes without hardcoded hex colors in the panel block
+	appCSS := fetch("/app.css")
+	cssStart := strings.Index(appCSS, "/* ---- Tray Panel Specific Styles")
+	if cssStart < 0 {
+		t.Fatalf("tray panel CSS section not found")
+	}
+	cssEnd := strings.Index(appCSS[cssStart:], "/* ---- Modal Framed Dialog")
+	if cssEnd < 0 {
+		t.Fatalf("modal CSS section marker not found")
+	}
+	panelCSS := appCSS[cssStart : cssStart+cssEnd]
+	for _, want := range []string{".panel-brand", ".panel-tabs", ".panel-tab", ".panel-body", ".panel-body.has-scroll", "body.panel .segs", ".panel-quit"} {
+		if !strings.Contains(panelCSS, want) {
+			t.Errorf("/app.css tray panel section missing %q", want)
+		}
+	}
+	if strings.Contains(panelCSS, "scrollbar-gutter: stable") {
+		t.Errorf("/app.css tray panel section should not set scrollbar-gutter: stable")
+	}
+	if strings.Contains(panelCSS, "#") {
+		t.Errorf("tray panel CSS should use design tokens only, found '#' in:\n%s", panelCSS)
+	}
+
+	// Light tray panel surface must not override --pill to pure white (hides DEBUG badge & .segs track)
+	panelSurfStart := strings.Index(appCSS, "/* ---- Tray Panel Surface")
+	panelSurfEnd := strings.Index(appCSS[panelSurfStart:], "/* ---- Sidebar & Top Breadcrumb Bar")
+	if panelSurfStart < 0 || panelSurfEnd < 0 {
+		t.Fatalf("tray panel surface CSS section not found")
+	}
+	panelSurfCSS := appCSS[panelSurfStart : panelSurfStart+panelSurfEnd]
+	if strings.Contains(panelSurfCSS, "--pill: #ffffff") {
+		t.Errorf("light body.panel must not set --pill to #ffffff:\n%s", panelSurfCSS)
+	}
+}
+
+func TestConnectionListAndDetailCardAssets(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+
+	fetch := func(path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	uiJS := fetch("/ui.js")
+	for _, want := range []string{"chevLeft", "modalClass", "dialogClass", "onClose"} {
+		if !strings.Contains(uiJS, want) {
+			t.Errorf("/ui.js missing %q", want)
+		}
+	}
+
+	appJS := fetch("/app.js")
+	connStart := strings.Index(appJS, "function renderConnection()")
+	connEnd := strings.Index(appJS, "// 3. Rules View")
+	if connStart < 0 || connEnd <= connStart {
+		t.Fatalf("renderConnection block markers missing")
+	}
+	connSrc := appJS[connStart:connEnd]
+	for _, want := range []string{"conn-row", `data-act="pwd"`, `data-act="switch"`, "row-chev", "ICONS.chevRight"} {
+		if !strings.Contains(connSrc, want) {
+			t.Errorf("renderConnection missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{`data-act="edit"`, `data-act="dup"`, `data-act="del"`} {
+		if strings.Contains(connSrc, forbidden) {
+			t.Errorf("renderConnection should not expose %q in list row", forbidden)
+		}
+	}
+
+	detailStart := strings.Index(appJS, "function openProfileEditorModal(")
+	detailEnd := strings.Index(appJS, "// ---- Helper: Bind Segmented Controls ----")
+	if detailStart < 0 || detailEnd <= detailStart {
+		t.Fatalf("openProfileEditorModal block markers missing")
+	}
+	detailSrc := appJS[detailStart:detailEnd]
+	for _, want := range []string{"detail-modal", "profile-dialog", "peBack", "peSwitch", "peDelete", "peDuplicate", "peCancel", "peSave"} {
+		if !strings.Contains(detailSrc, want) {
+			t.Errorf("openProfileEditorModal missing %q", want)
+		}
+	}
+	if strings.Contains(detailSrc, "peSaveConn") {
+		t.Errorf("openProfileEditorModal should not contain old peSaveConn button")
+	}
+
+	appCSS := fetch("/app.css")
+	for _, want := range []string{
+		".row.conn-row",
+		".row-chev",
+		".modal.detail-modal",
+		"top: var(--top-h);",
+		".dialog.profile-dialog",
+		".profile-head",
+		".detail-form",
+		".profile-foot",
+	} {
+		if !strings.Contains(appCSS, want) {
+			t.Errorf("/app.css missing %q", want)
+		}
+	}
+
+	// Ensure newly added connection row and detail card CSS blocks contain no hardcoded '#' colors.
+	rowStart := strings.Index(appCSS, "/* ---- Connection Profile Rows ---- */")
+	rowEnd := strings.Index(appCSS, "/* ---- Rules Table ---- */")
+	if rowStart < 0 || rowEnd <= rowStart {
+		t.Fatalf("connection row CSS markers missing")
+	}
+	if strings.Contains(appCSS[rowStart:rowEnd], "#") {
+		t.Errorf("connection row CSS should use design tokens only, found '#'")
+	}
+
+	detailCSSStart := strings.Index(appCSS, ".modal.detail-modal")
+	detailCSSEnd := strings.Index(appCSS, ".ehead {")
+	if detailCSSStart < 0 || detailCSSEnd <= detailCSSStart {
+		t.Fatalf("detail modal CSS markers missing")
+	}
+	if strings.Contains(appCSS[detailCSSStart:detailCSSEnd], "#") {
+		t.Errorf("detail modal CSS should use design tokens only, found '#'")
+	}
+}
