@@ -19,7 +19,7 @@ import (
 	"vane/internal/uninstall"
 )
 
-var version = "1.2.0"
+var version = "1.2.1"
 
 func main() {
 	args := os.Args[1:]
