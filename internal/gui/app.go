@@ -19,6 +19,7 @@ import (
 	"vane/internal/config"
 	"vane/internal/sysinfo"
 	"vane/internal/tunnel"
+	"vane/internal/update"
 )
 
 const (
@@ -410,6 +411,7 @@ func showWebview(w *application.WebviewWindow) {
 // RunDesktop launches the Wails v3 cross-platform desktop shell (menu bar / system tray,
 // translucent quick panel, and full main window) backed in-process by mgr.
 func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
+	update.CleanupOld()
 	cfg := mgr.Config()
 	h := &desktopHost{
 		mgr:       mgr,
@@ -421,7 +423,9 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 		h.textSize.Store(100)
 	}
 
-	handler := NewHandler(mgr, h, version)
+	updater := newAppUpdater(version)
+	defer updater.Stop()
+	handler := NewHandlerWithUpdater(mgr, h, version, updater)
 	initDock := shouldShowInDock(cfg, showMain, false)
 
 	h.app = application.New(application.Options{
@@ -594,6 +598,9 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 
 	// Refresh existing autostart entry format without enabling it.
 	go func() { _ = autostart.Refresh() }()
+
+	// Begin periodic background GitHub Release checks (8s initial delay, every 6h).
+	updater.Start()
 
 	// Periodically release idle hidden WebViews when lightweight mode is enabled.
 	go h.lighten()

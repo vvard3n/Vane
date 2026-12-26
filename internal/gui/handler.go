@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	vaneRepoURL     = "https://github.com/vvard3n/Vane"
-	vaneIssuesURL   = "https://github.com/vvard3n/Vane/issues"
-	vaneReleasesURL = "https://github.com/vvard3n/Vane/releases"
+	vaneRepoURL            = "https://github.com/vvard3n/Vane"
+	vaneIssuesURL          = "https://github.com/vvard3n/Vane/issues"
+	vaneReleasesURL        = "https://github.com/vvard3n/Vane/releases"
+	defaultReleaseCheckURL = "https://api.github.com/repos/vvard3n/Vane/releases/latest"
 )
 
 var (
-	releaseCheckURL = "https://api.github.com/repos/vvard3n/Vane/releases/latest"
+	releaseCheckURL = defaultReleaseCheckURL
 	updateHTTP      = &http.Client{Timeout: 8 * time.Second}
 )
 
@@ -59,6 +60,15 @@ type Host interface {
 // NewHandler combines the embedded HTML/CSS/JS frontend, desktop host UI endpoints,
 // and the core Vane JSON API on a single http.Handler.
 func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
+	return NewHandlerWithUpdater(mgr, host, version, newAppUpdater(version))
+}
+
+// NewHandlerWithUpdater behaves like NewHandler using a caller-owned appUpdater so
+// desktop/web entrypoints can manage background checks and clean shutdown.
+func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updater *appUpdater) http.Handler {
+	if updater == nil {
+		updater = newAppUpdater(version)
+	}
 	apiSrv := api.NewServer(mgr, "")
 	sub, err := fs.Sub(embeddedAssets, "assets")
 	if err != nil {
@@ -356,15 +366,28 @@ func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
 			writeUIError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if _, err := resolveAllowedURL(req.Target); err != nil {
+		u, err := resolveAllowedURL(req.Target)
+		if err != nil {
 			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := host.OpenURL(req.Target); err != nil {
+		target := req.Target
+		if strings.HasPrefix(target, vaneReleasesURL) {
+			target = u
+		}
+		if err := host.OpenURL(target); err != nil {
 			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/update", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeUIJSON(w, http.StatusOK, updater.Snapshot())
 	})
 
 	mux.HandleFunc("/api/ui/check-update", func(w http.ResponseWriter, r *http.Request) {
@@ -372,68 +395,70 @@ func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
 			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, releaseCheckURL, nil)
-		if err != nil {
-			writeUIError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "Vane/"+version)
-		resp, err := updateHTTP.Do(req)
+		snap, err := updater.Check(r.Context(), true)
 		if err != nil {
 			writeUIError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		defer resp.Body.Close()
+		writeUIJSON(w, http.StatusOK, snap)
+	})
 
-		if resp.StatusCode == http.StatusNotFound {
-			writeUIJSON(w, http.StatusOK, map[string]any{
-				"current":    version,
-				"latest":     "",
-				"has_update": false,
-				"url":        vaneReleasesURL,
-				"status":     "no_release",
-			})
+	mux.HandleFunc("/api/ui/update/download", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			writeUIError(w, http.StatusBadGateway, "release check returned HTTP "+strconv.Itoa(resp.StatusCode))
+		snap, err := updater.StartDownload()
+		if err != nil {
+			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		var rel struct {
-			TagName string `json:"tag_name"`
-			HTMLURL string `json:"html_url"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-			writeUIError(w, http.StatusBadGateway, "invalid release metadata")
+		writeUIJSON(w, http.StatusOK, snap)
+	})
+
+	mux.HandleFunc("/api/ui/update/install", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		latest := strings.TrimSpace(rel.TagName)
-		if latest == "" {
-			writeUIJSON(w, http.StatusOK, map[string]any{
-				"current":    version,
-				"latest":     "",
-				"has_update": false,
-				"url":        vaneReleasesURL,
-				"status":     "no_release",
-			})
+		showWindow := mgr.Config().IsShowWindowOnStart()
+		if err := updater.Install(host, showWindow); err != nil {
+			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		hasUpdate := isNewerVersion(latest, version)
-		status := "up_to_date"
-		if hasUpdate {
-			status = "update_available"
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/update/skip", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
 		}
-		url := strings.TrimSpace(rel.HTMLURL)
-		if url == "" {
-			url = vaneReleasesURL
+		var req struct {
+			Version string `json:"version"`
 		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		cfg := mgr.Config()
+		v := strings.TrimSpace(req.Version)
+		if v == "" {
+			cfg.UpdateSkipVersion = ""
+			cfg.UpdateSkipUntil = ""
+		} else {
+			cfg.UpdateSkipVersion = v
+			cfg.UpdateSkipUntil = time.Now().Add(updateSkipDuration).UTC().Format(time.RFC3339)
+		}
+		if err := mgr.UpdateConfig(cfg); err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		host.SyncPrefs(mgr.Config())
 		writeUIJSON(w, http.StatusOK, map[string]any{
-			"current":    version,
-			"latest":     latest,
-			"has_update": hasUpdate,
-			"url":        url,
-			"status":     status,
+			"ok":                  true,
+			"update_skip_version": cfg.UpdateSkipVersion,
+			"update_skip_until":   cfg.UpdateSkipUntil,
 		})
 	})
 
@@ -497,6 +522,12 @@ func resolveAllowedURL(target string) (string, error) {
 		}
 		return autostart.LoginItemsURL, nil
 	default:
+		if strings.HasPrefix(target, vaneReleasesURL+"/") && !strings.ContainsAny(target, " \t\r\n") {
+			return target, nil
+		}
+		if target == vaneReleasesURL {
+			return vaneReleasesURL, nil
+		}
 		return "", errors.New("unsupported URL target")
 	}
 }

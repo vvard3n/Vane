@@ -218,6 +218,8 @@ type Config struct {
 	ShowInDock        string      `json:"show_in_dock,omitempty"`         // "when_open", "always", "never"
 	TrayClick         string      `json:"tray_click,omitempty"`           // "panel", "window"
 	TrayRateMode      string      `json:"tray_rate_mode,omitempty"`       // "off", "connected", "always"
+	UpdateSkipVersion string      `json:"update_skip_version,omitempty"`  // version hidden from top-bar update pill
+	UpdateSkipUntil   string      `json:"update_skip_until,omitempty"`    // RFC3339 expiry for update pill skip
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -301,6 +303,8 @@ func (c *Config) Normalize() {
 	c.ListenAddr = strings.TrimSpace(c.ListenAddr)
 	c.DNSOverride = strings.TrimSpace(c.DNSOverride)
 	c.ActiveProfileID = strings.TrimSpace(c.ActiveProfileID)
+	c.UpdateSkipVersion = strings.TrimSpace(c.UpdateSkipVersion)
+	c.UpdateSkipUntil = strings.TrimSpace(c.UpdateSkipUntil)
 
 	if c.AuthMode != AuthModePSK {
 		c.AuthMode = AuthModeEAP

@@ -94,9 +94,12 @@ const state = {
   autostart: { supported: false, state: 'off', busy: false },
   about: null,
   updateCheck: { checking: false, status: '', latest: '', url: '', error: '' },
+  update: null,
 };
 
 let pollTimer = null;
+let updatePollTimer = null;
+let updateBgTimer = null;
 let activeProfileDetailSync = null;
 
 // ---- API Helpers ----
@@ -673,6 +676,9 @@ function applyStaticI18n() {
   setTitle('pinBtn', '窗口置顶');
   setTitle('winclose', '隐藏窗口');
   setTitle('sideGw', '查看活动与本地代理状态');
+  setTitle('updateHideBtn', '暂隐 3 天');
+  document.getElementById('updateHideBtn')?.setAttribute('aria-label', t('暂隐 3 天'));
+  renderUpdateBadge();
   document.querySelector('#wincap button[data-cap="min"]')?.setAttribute('title', t('最小化'));
   document.querySelector('#wincap button[data-cap="max"]')?.setAttribute('title', t('最大化'));
   document.querySelector('#wincap button[data-cap="close"]')?.setAttribute('title', t('隐藏到托盘'));
@@ -2173,16 +2179,27 @@ function renderSettings() {
     license: 'MIT',
   };
 
+  const u = state.update;
   let versionSub = `${ab.os}${ab.arch ? ' / ' + ab.arch : ''}${ab.go_version ? ' · ' + ab.go_version : ''}`;
-  if (state.updateCheck.checking) {
+  if (state.updateCheck.checking || u?.state === 'checking') {
     versionSub = t('检查中...');
   } else if (state.updateCheck.error) {
     versionSub = t('检查更新失败：{err}', { err: state.updateCheck.error });
-  } else if (state.updateCheck.status === 'up_to_date') {
+  } else if (u?.state === 'downloading') {
+    versionSub = formatUpdateProgress(u);
+  } else if (u?.state === 'ready') {
+    versionSub = u.can_replace
+      ? t('下载已完成，点击重启以完成更新至 {v}', { v: u.latest })
+      : t('安装包已校验完成，点击打开以完成更新。');
+  } else if (u?.state === 'error' && u.retry) {
+    versionSub = t('更新失败：{err}（点击重试）', { err: u.error || '' });
+  } else if (u?.state === 'error' && u.error) {
+    versionSub = t('检查更新失败：{err}', { err: u.error });
+  } else if (u?.state === 'found' || u?.state === 'available' || state.updateCheck.status === 'update_available') {
+    versionSub = t('发现新版本 {v}', { v: u?.latest || state.updateCheck.latest });
+  } else if (u?.state === 'latest' || state.updateCheck.status === 'up_to_date') {
     versionSub = t('已是最新');
-  } else if (state.updateCheck.status === 'update_available') {
-    versionSub = t('发现新版本 {v}', { v: state.updateCheck.latest });
-  } else if (state.updateCheck.status === 'no_release') {
+  } else if (u?.state === 'no_release' || state.updateCheck.status === 'no_release') {
     versionSub = t('暂无已发布的 Release');
   }
 
@@ -2311,11 +2328,26 @@ function renderSettings() {
       `<div class="sub">${esc(versionSub)}</div>`,
       `<div class="pref-val">
         <code class="val-txt">${esc(ab.version)}</code>
-        ${
-          state.updateCheck.status === 'update_available'
-            ? `<button type="button" class="text soft-accent sm" id="aboutDownloadBtn">${esc(t('前往下载'))}</button>`
-            : `<button type="button" class="text action sm" id="aboutCheckUpdate" ${state.updateCheck.checking ? 'disabled' : ''}>${esc(state.updateCheck.checking ? t('检查中...') : t('检查'))}</button>`
-        }
+        ${(() => {
+          const us = state.update?.state;
+          if (us === 'downloading') {
+            return `<button type="button" class="text soft-accent sm" disabled>${esc(formatUpdateProgress(state.update))}</button>`;
+          }
+          if (us === 'ready') {
+            return `<button type="button" class="text primary sm" id="aboutInstallUpdate">${esc(state.update.can_replace ? t('重启更新') : t('打开安装包'))}</button>`;
+          }
+          if (us === 'found') {
+            return `<button type="button" class="text soft-accent sm" id="aboutDownloadBtn">${esc(t('下载并更新'))}</button>`;
+          }
+          if (us === 'available' || state.updateCheck.status === 'update_available') {
+            return `<button type="button" class="text soft-accent sm" id="aboutDownloadBtn">${esc(state.update?.can_open_pkg ? t('下载安装包') : t('前往下载'))}</button>`;
+          }
+          if (us === 'error' && state.update?.retry) {
+            return `<button type="button" class="text soft-accent sm" id="aboutDownloadBtn">${esc(t('重试下载'))}</button>`;
+          }
+          const checking = state.updateCheck.checking || us === 'checking';
+          return `<button type="button" class="text action sm" id="aboutCheckUpdate" ${checking ? 'disabled' : ''}>${esc(checking ? t('检查中...') : t('检查'))}</button>`;
+        })()}
         ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutRestartBtn">${esc(t('仅重启'))}</button>` : ''}
       </div>`),
   ];
@@ -2548,6 +2580,7 @@ function renderSettings() {
     renderSettings();
     try {
       const res = await api('POST', '/api/ui/check-update');
+      applyUpdateSnapshot(res);
       state.updateCheck = {
         checking: false,
         status: res.status || 'up_to_date',
@@ -2562,7 +2595,15 @@ function renderSettings() {
   });
 
   root.querySelector('#aboutDownloadBtn')?.addEventListener('click', () => {
-    api('POST', '/api/ui/open-url', { target: 'releases' }).catch(() => {});
+    if (state.update && (state.update.state === 'found' || state.update.state === 'available' || state.update.retry)) {
+      openUpdateModal(state.update);
+    } else {
+      api('POST', '/api/ui/open-url', { target: 'releases' }).catch(() => {});
+    }
+  });
+
+  root.querySelector('#aboutInstallUpdate')?.addEventListener('click', () => {
+    if (state.update?.state === 'ready') triggerInstallUpdate(state.update);
   });
 
   root.querySelector('#aboutRestartBtn')?.addEventListener('click', async () => {
@@ -4002,6 +4043,278 @@ function initChrome() {
   });
 }
 
+// ---- App Self-Update (aligned with Magpie) ----
+
+function formatSpeed(bps) {
+  if (!bps || bps <= 0) return '';
+  if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bps / 1e3))} KB/s`;
+}
+
+function formatUpdateProgress(u) {
+  if (!u) return t('正在下载...');
+  if (u.step === 'verify') return t('校验中...');
+  if (u.step === 'unpack') return t('解压中...');
+  const pct = u.total > 0 ? Math.min(100, Math.max(0, Math.floor(((u.done || 0) / u.total) * 100))) : null;
+  const base = pct !== null ? t('正在下载... {p}%', { p: pct }) : t('正在下载...');
+  const spd = formatSpeed(u.speed);
+  return spd ? `${base} · ${spd}` : base;
+}
+
+function updatePillHidden(ver) {
+  if (!ver || !state.config) return false;
+  const skipVer = state.config.update_skip_version || '';
+  const skipUntil = state.config.update_skip_until || '';
+  if (!skipVer || skipVer !== ver || !skipUntil) return false;
+  const exp = Date.parse(skipUntil);
+  return Number.isFinite(exp) && Date.now() < exp;
+}
+
+function updateStuckReason(stuck) {
+  switch (stuck) {
+    case 'dmg': return t('磁盘镜像只读环境');
+    case 'translocated': return t('系统临时隔离目录');
+    case 'not-writable': return t('安装目录不可写');
+    default: return t('开发或非 App Bundle 运行');
+  }
+}
+
+function applyUpdateSnapshot(snap) {
+  if (!snap) return;
+  const prevState = state.update?.state;
+  state.update = snap;
+  if (snap.state === 'latest') {
+    state.updateCheck = { checking: false, status: 'up_to_date', latest: snap.latest || '', url: snap.url || '', error: '' };
+  } else if (snap.state === 'found' || snap.state === 'available' || snap.state === 'downloading' || snap.state === 'ready') {
+    state.updateCheck = { checking: false, status: 'update_available', latest: snap.latest || '', url: snap.url || '', error: '' };
+  } else if (snap.state === 'no_release') {
+    state.updateCheck = { checking: false, status: 'no_release', latest: '', url: snap.url || '', error: '' };
+  }
+
+  renderUpdateBadge();
+  if (!isPanel && state.view === 'settings' && state.settingsTab === 'about') {
+    renderSettings();
+  }
+
+  if (prevState === 'downloading' && snap.state === 'ready') {
+    showToast(t('更新已就绪：{v}', { v: snap.latest }), 'ok', 4000);
+  }
+  scheduleUpdatePoll();
+}
+
+function scheduleUpdatePoll() {
+  clearTimeout(updatePollTimer);
+  const st = state.update?.state;
+  if (st === 'downloading' || st === 'checking') {
+    updatePollTimer = setTimeout(() => refreshUpdate(), 700);
+  }
+}
+
+async function refreshUpdate() {
+  if (isPanel) return;
+  try {
+    const snap = await api('GET', '/api/ui/update');
+    applyUpdateSnapshot(snap);
+  } catch {}
+}
+
+async function skipUpdateVersion(ver) {
+  const btn = document.getElementById('updateBtn');
+  if (btn) btn.hidden = true;
+  try {
+    const res = await api('POST', '/api/ui/update/skip', { version: ver });
+    if (state.config) {
+      state.config.update_skip_version = res.update_skip_version || '';
+      state.config.update_skip_until = res.update_skip_until || '';
+    }
+    if (ver) showToast(t('更新提示已暂隐 3 天，仍可在「设置 → 关于」中查看'), 'ok', 3200);
+  } catch (err) {
+    showToast(err.message, 'err');
+  }
+  renderUpdateBadge();
+}
+
+async function startUpdateDownload() {
+  try {
+    const snap = await api('POST', '/api/ui/update/download');
+    applyUpdateSnapshot(snap);
+    showToast(t('正在下载更新，完成后点击顶栏「重启更新」即可应用。'), 'ok', 3200);
+  } catch (err) {
+    showToast(t('下载更新失败：{err}', { err: err.message }), 'err', 4200);
+    refreshUpdate();
+  }
+}
+
+async function waitForNewRun(prevRunID) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const res = await fetch('/api/ui/update');
+      if (!res.ok) continue;
+      const snap = await res.json();
+      if (snap?.run_id && snap.run_id !== prevRunID) {
+        location.reload();
+        return;
+      }
+    } catch {}
+  }
+}
+
+async function triggerInstallUpdate(u) {
+  const prevRunID = u?.run_id || '';
+  const isWeb = state.meta.mode === 'web';
+  try {
+    showToast(
+      u?.can_replace ? t('正在应用更新并重启...') : t('打开安装包'),
+      'ok',
+      3500
+    );
+    await api('POST', '/api/ui/update/install');
+    if (u?.can_replace && isWeb) {
+      showToast(t('正在重启并等待新版本上线...'), 'ok', 6000);
+      waitForNewRun(prevRunID);
+    }
+  } catch (err) {
+    showToast(t('应用更新失败：{err}', { err: err.message }), 'err', 4500);
+  }
+}
+
+function openUpdateModal(u) {
+  if (!u) return;
+  const canReplace = !!u.can_replace;
+  const canOpenPkg = !!u.can_open_pkg;
+  const isReady = u.state === 'ready';
+  const isRetry = u.state === 'error' && !!u.retry;
+  const sizeText = u.size > 0 ? t('大小 {s}', { s: formatBytes(u.size) }) : '';
+  const notesText = (u.notes || '').trim() || t('暂无发布说明。');
+
+  let warnHTML = '';
+  if (isReady && canReplace) {
+    warnHTML = `<div class="upd-modal-warn">${esc(t('重启完成更新时会短暂中断当前 VPN 隧道，更新完成后自动恢复启动。'))}</div>`;
+  } else if (isReady && !canReplace) {
+    warnHTML = `<div class="upd-modal-warn">${esc(t('安装包已校验完成，点击打开以完成更新。'))}</div>`;
+  } else if (canReplace) {
+    warnHTML = `<div class="upd-modal-warn">${esc(t('重启完成更新时会短暂中断当前 VPN 隧道，更新完成后自动恢复启动。'))}</div>`;
+  } else if (canOpenPkg) {
+    warnHTML = `<div class="upd-modal-warn">${esc(t('当前为安装包模式，下载完成后将自动打开安装包。'))}</div>`;
+  } else {
+    warnHTML = `<div class="upd-modal-warn">${esc(t('当前运行环境无法自动替换（{reason}），下载完成后将打开安装包或前往发布页手动更新。', { reason: updateStuckReason(u.stuck) }))}</div>`;
+  }
+
+  let primaryLabel = t('下载并更新');
+  if (isReady) primaryLabel = canReplace ? t('重启并完成更新') : t('打开安装包');
+  else if (isRetry) primaryLabel = t('重试下载');
+  else if (!canReplace && canOpenPkg) primaryLabel = t('下载安装包');
+  else if (!canReplace) primaryLabel = t('打开发布页');
+
+  const html = `
+    <div class="dialog-head">
+      <h3>${esc(t('更新至 {v}', { v: u.latest || '' }))}</h3>
+    </div>
+    <div class="dialog-body">
+      <div class="upd-modal-meta">
+        <span class="upd-modal-ver">${esc(u.current || '')} → ${esc(u.latest || '')}</span>
+        ${sizeText ? `<span>${esc(sizeText)}</span>` : ''}
+      </div>
+      ${warnHTML}
+      <div class="label" style="margin:0 0 6px">${esc(t('发布说明'))}</div>
+      <div class="upd-notes">${esc(notesText)}</div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="text action" data-upd-cancel>${esc(t('稍后'))}</button>
+      <button type="button" class="text primary" data-upd-go>${esc(primaryLabel)}</button>
+    </div>
+  `;
+
+  openModal(html, {
+    onMount: (dialog) => {
+      dialog.querySelector('[data-upd-cancel]')?.addEventListener('click', closeModal);
+      dialog.querySelector('[data-upd-go]')?.addEventListener('click', () => {
+        closeModal();
+        if (isReady) {
+          triggerInstallUpdate(u);
+        } else if (canReplace || canOpenPkg) {
+          startUpdateDownload();
+        } else {
+          const target = u.url || 'releases';
+          if (state.meta.mode === 'web') {
+            window.open(target, '_blank', 'noopener');
+          } else {
+            api('POST', '/api/ui/open-url', { target }).catch(() => {});
+          }
+        }
+      });
+    },
+  });
+}
+
+function renderUpdateBadge() {
+  if (isPanel) return;
+  const btn = document.getElementById('updateBtn');
+  const label = document.getElementById('updateLabel');
+  const hideBtn = document.getElementById('updateHideBtn');
+  if (!btn || !label) return;
+
+  const u = state.update;
+  const st = u?.state;
+  const active =
+    st === 'downloading' ||
+    st === 'ready' ||
+    (!!u &&
+      !updatePillHidden(u.latest) &&
+      (st === 'found' || st === 'available' || (st === 'error' && !!u.retry)));
+
+  btn.hidden = !active;
+  if (!active) return;
+
+  btn.classList.toggle('busy', st === 'downloading');
+  btn.classList.toggle('ready', st === 'ready');
+
+  if (hideBtn) {
+    hideBtn.title = t('暂隐 3 天');
+    hideBtn.setAttribute('aria-label', t('暂隐 3 天'));
+    hideBtn.onclick = (e) => {
+      e.stopPropagation();
+      skipUpdateVersion(u.latest || '');
+    };
+  }
+  btn.oncontextmenu = (e) => {
+    if (st === 'downloading') return;
+    e.preventDefault();
+    skipUpdateVersion(u.latest || '');
+  };
+
+  if (st === 'downloading') {
+    const txt = formatUpdateProgress(u);
+    label.textContent = txt;
+    btn.title = txt;
+    btn.onclick = null;
+    return;
+  }
+
+  if (st === 'ready') {
+    label.textContent = u.can_replace ? t('重启更新') : t('打开安装包');
+    btn.title = u.can_replace
+      ? t('下载已完成，点击重启以完成更新至 {v}', { v: u.latest })
+      : t('安装包已校验完成，点击打开以完成更新。');
+    btn.onclick = () => openUpdateModal(u);
+    return;
+  }
+
+  if (st === 'error' && u.retry) {
+    label.textContent = t('更新失败');
+    btn.title = t('更新失败：{err}（点击重试）', { err: u.error || '' });
+    btn.onclick = () => openUpdateModal(u);
+    return;
+  }
+
+  label.textContent = t('更新');
+  btn.title = u.can_replace
+    ? t('发现新版本 {v}，点击下载并更新', { v: u.latest })
+    : t('发现新版本 {v}，点击打开更新详情', { v: u.latest });
+  btn.onclick = () => openUpdateModal(u);
+}
+
 // ---- Bootstrap ----
 
 async function boot() {
@@ -4030,6 +4343,9 @@ async function boot() {
   if (!isPanel) {
     applyStaticI18n();
     navigate(state.view);
+    refreshUpdate();
+    clearInterval(updateBgTimer);
+    updateBgTimer = setInterval(refreshUpdate, 5 * 60 * 1000);
   } else {
     renderPanel();
   }

@@ -1,0 +1,96 @@
+package gui
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"vane/internal/config"
+	"vane/internal/tunnel"
+	"vane/internal/update"
+)
+
+func TestUpdaterEndpointsAndSkipPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	host := &stubHost{}
+	u := newAppUpdater("0.2.0")
+	h := NewHandlerWithUpdater(mgr, host, "0.2.0", u)
+
+	// 1. Initial GET /api/ui/update returns idle state
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ui/update", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/ui/update: %d %s", rec.Code, rec.Body.String())
+	}
+	var snap updateStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if snap.State != "idle" || snap.Current != "0.2.0" || snap.RunID == "" {
+		t.Fatalf("unexpected initial snapshot: %+v", snap)
+	}
+
+	// 2. Skip update persists in config.json and clears with empty version
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/skip", bytes.NewBufferString(`{"version":"v0.3.0"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ui/update/skip: %d %s", rec.Code, rec.Body.String())
+	}
+	gotCfg := mgr.Config()
+	if gotCfg.UpdateSkipVersion != "v0.3.0" || gotCfg.UpdateSkipUntil == "" {
+		t.Fatalf("expected skip persisted, got version=%q until=%q", gotCfg.UpdateSkipVersion, gotCfg.UpdateSkipUntil)
+	}
+	if exp, err := time.Parse(time.RFC3339, gotCfg.UpdateSkipUntil); err != nil || time.Until(exp) < 71*time.Hour {
+		t.Fatalf("expected ~72h skip expiry, got %q (err=%v)", gotCfg.UpdateSkipUntil, err)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/skip", bytes.NewBufferString(`{"version":""}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear skip: %d %s", rec.Code, rec.Body.String())
+	}
+	if mgr.Config().UpdateSkipVersion != "" {
+		t.Fatalf("expected skip cleared, got %+v", mgr.Config())
+	}
+
+	// 3. open-url allows GitHub release tag URLs and blocks arbitrary hosts
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-url", bytes.NewBufferString(`{"target":"https://github.com/vvard3n/Vane/releases/tag/v0.3.0"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for release tag URL, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-url", bytes.NewBufferString(`{"target":"https://evil.example/payload"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for untrusted URL, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Download endpoint rejects when no checksum is present
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.3.0", Version: "0.3.0"}
+	u.asset = update.Asset{Name: "Vane-v0.3.0-darwin-arm64.dmg", URL: "https://example.invalid/a.dmg"}
+	u.hasAsset = true
+	u.state = "available"
+	u.mu.Unlock()
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/download", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SHA256") {
+		t.Fatalf("expected 400 missing SHA256, got %d %s", rec.Code, rec.Body.String())
+	}
+}

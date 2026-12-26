@@ -13,6 +13,7 @@ import (
 
 	"vane/internal/config"
 	"vane/internal/tunnel"
+	"vane/internal/update"
 )
 
 type webHost struct {
@@ -51,11 +52,15 @@ func (w *webHost) OpenURL(string) error {
 // RunWeb serves the exact same HTML/CSS/JS UI and JSON API over HTTP for
 // headless Linux servers, Docker containers, or browser access.
 func RunWeb(mgr *tunnel.Manager, addr, version string) error {
+	update.CleanupOld()
 	if addr == "" {
 		addr = "127.0.0.1:10809"
 	}
 	host := &webHost{quitCh: make(chan struct{})}
-	handler := NewHandler(mgr, host, version)
+	updater := newAppUpdater(version)
+	updater.Start()
+	defer updater.Stop()
+	handler := NewHandlerWithUpdater(mgr, host, version, updater)
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
