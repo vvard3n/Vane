@@ -49,3 +49,23 @@ go test -race ./...
 make app          # macOS 上验证 Wails v3 完整 .app 打包与签名
 GOOS=linux go build -tags nogui -o /dev/null .   # 验证无头跨平台构建
 ```
+
+## 4. 版本升级与发版规范（Release & Changelog — 强制）
+
+在升级版本号、打包发版或创建 `v*` Git Tag 前，**必须严格按以下清单执行**（由单元测试与 CI 共同校验）：
+
+1. **四处版本号同步更新**：目标版本号 `X.Y.Z`（不带前缀 `v`）必须在以下 4 个文件中保持完全一致：
+   - `main.go`（`var version = "X.Y.Z"`）
+   - `Makefile`（`VERSION ?= X.Y.Z`）
+   - `build/darwin/Info.plist`（`CFBundleShortVersionString`）
+   - `internal/gui/assets/app.js`（`state.meta.version` 默认值）
+2. **必须先填充 [CHANGELOG.md](CHANGELOG.md) 更新日志**：
+   - 严禁只提交 `chore(release): bump version` 而漏写更新说明，也严禁在 Release 正文中只留单行 `Full Changelog` 对比链接。
+   - 在 `CHANGELOG.md` 顶部新增 `# vX.Y.Z (YYYY-MM-DD)` 章节，严格遵循以下二级标题契约（直接驱动客户端 `whatsnew.js` 左右分栏目录、分类计数与 CI `scripts/release-notes.sh` 提取）：
+     - **一级大类（`##`）**：按顺序选用 `## 新功能`、`## 改进`、`## 性能改进`、`## 错误修复`、`## 安全`。
+     - **二级子模块（`###`）**：选用 `### 隧道`、`### 路由`、`### 代理`、`### 规则`、`### 界面`、`### 托盘`、`### 设置`、`### 更新`。
+     - **变更条目（`- `）**：汇总自上一正式版本以来的所有用户可感知改动，用简洁通俗的中文写清改动点与实际效果，剔除纯内部重构、测试或版本号变更噪音。
+3. **预览与打 Tag 顺序**：
+   - 执行 `sh ./scripts/release-notes.sh vX.Y.Z` 确认提取出的 Markdown 顶层为 `## <一级大类>` 且无遗漏；
+   - 执行第 3 节「提交前必跑验证」确保版本一致性与 `CHANGELOG.md` 单测全部通过；
+   - 先提交版本号与 `CHANGELOG.md` 变更，再在该提交上创建并推送 `vX.Y.Z` Tag，触发 `.github/workflows/release.yml` 自动填充 GitHub Release 正文。

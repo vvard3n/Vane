@@ -228,6 +228,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Extract release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sh ./scripts/release-notes.sh "$TAG" > release-notes.md
+          cat release-notes.md
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -248,8 +260,16 @@ jobs:
         run: |
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --repo "$REPO" --clobber
+            if [ -s release-notes.md ]; then
+              gh release edit "$TAG" --repo "$REPO" --title "$TAG" --notes-file release-notes.md
+            fi
           else
-            ARGS=(release create "$TAG" release/* --repo "$REPO" --title "$TAG" --generate-notes)
+            ARGS=(release create "$TAG" release/* --repo "$REPO" --title "$TAG")
+            if [ -s release-notes.md ]; then
+              ARGS+=(--notes-file release-notes.md)
+            else
+              ARGS+=(--generate-notes)
+            fi
             if [[ "$TAG" == *-* ]]; then
               ARGS+=(--prerelease)
             fi
