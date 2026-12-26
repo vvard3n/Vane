@@ -6,9 +6,6 @@
 build/bin/
 dist/
 *.app/
-ikev2bridge
-ikev2bridge.exe
-ikev2bridge-dev
 vane
 vane.exe
 vane-dev

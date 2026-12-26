@@ -282,65 +282,6 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(dir, "Vane", "config.json"), nil
 }
 
-// ResolveDefaultConfigPath returns the active default config path, automatically
-// copying a legacy IKEv2Bridge/config.json into Vane/config.json when present.
-func ResolveDefaultConfigPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return resolveConfigPath(dir)
-}
-
-func resolveConfigPath(baseDir string) (string, error) {
-	target := filepath.Join(baseDir, "Vane", "config.json")
-	if _, err := os.Stat(target); err == nil {
-		return target, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-
-	legacy := filepath.Join(baseDir, "IKEv2Bridge", "config.json")
-	data, err := os.ReadFile(legacy)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return target, nil
-		}
-		return target, nil
-	}
-
-	// Copy atomically while preserving the legacy file as a backup.
-	targetDir := filepath.Dir(target)
-	if err := os.MkdirAll(targetDir, 0o700); err != nil {
-		return legacy, nil
-	}
-	tmp, err := os.CreateTemp(targetDir, "config-*.tmp")
-	if err != nil {
-		return legacy, nil
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return legacy, nil
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return legacy, nil
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return legacy, nil
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		cleanup()
-		return legacy, nil
-	}
-	return target, nil
-}
-
 // Normalize fills empty defaults, migrates legacy single-profile fields into Profiles, and syncs active fields.
 func (c *Config) Normalize() {
 	c.Protocol = strings.ToLower(strings.TrimSpace(c.Protocol))

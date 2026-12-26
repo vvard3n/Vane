@@ -43,9 +43,9 @@ func main() {
 	_ = fs.Parse(args)
 
 	if configPath == "" {
-		p, err := config.ResolveDefaultConfigPath()
+		p, err := config.DefaultConfigPath()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "resolve default config path: %v\n", err)
+			fmt.Fprintf(os.Stderr, "default config path: %v\n", err)
 			os.Exit(1)
 		}
 		configPath = p

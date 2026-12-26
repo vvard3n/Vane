@@ -31,7 +31,7 @@
   - 使用 `any` 而非 `interface{}`。
   - 严禁在持有锁期间执行阻塞 I/O 或通道发送。
   - 配置文件写入必须保持原子写（写临时文件再 `os.Rename`）与 `0600` 权限，且向后兼容既有 `config.json` 字段。
-  - 所有单元测试严禁访问外网或污染用户真实的 `~/Library/Application Support/Vane/config.json`（及旧版兼容路径 `IKEv2Bridge/config.json`）。
+  - 所有单元测试严禁访问外网或污染用户真实的 `~/Library/Application Support/Vane/config.json`。
 - **全平台与测试约束**：
   - **全平台实现默认要求**：任何功能实现如无特殊说明或明确的平台能力限制，默认需要完成全平台实现（macOS / Windows / Linux，并确保 `-tags nogui` 无头模式可正常编译与运行），平台差异通过 build tags 隔离。
   - **单测必写**：任何功能或缺陷修复完成后，必须补充对应的单元测试覆盖核心逻辑与边界条件。

@@ -99,74 +99,18 @@ func TestRoutingModeGlobalAndTrayRateMode(t *testing.T) {
 	}
 }
 
-func TestResolveConfigPathMigratesLegacy(t *testing.T) {
-	// Case 1: Only legacy exists -> copied to Vane/config.json with 0600, legacy kept intact.
-	base1 := t.TempDir()
-	legacyDir := filepath.Join(base1, "IKEv2Bridge")
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatalf("mkdir legacy: %v", err)
-	}
-	legacyPath := filepath.Join(legacyDir, "config.json")
-	legacyData := []byte(`{"server":"legacy.example.com"}`)
-	if err := os.WriteFile(legacyPath, legacyData, 0o600); err != nil {
-		t.Fatalf("write legacy: %v", err)
-	}
-
-	got, err := resolveConfigPath(base1)
+func TestDefaultConfigPath(t *testing.T) {
+	dir, err := os.UserConfigDir()
 	if err != nil {
-		t.Fatalf("resolveConfigPath(base1): %v", err)
+		t.Fatalf("os.UserConfigDir: %v", err)
 	}
-	want := filepath.Join(base1, "Vane", "config.json")
+	got, err := DefaultConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultConfigPath: %v", err)
+	}
+	want := filepath.Join(dir, "Vane", "config.json")
 	if got != want {
-		t.Fatalf("got path %q, want %q", got, want)
-	}
-	migratedData, err := os.ReadFile(want)
-	if err != nil {
-		t.Fatalf("read migrated: %v", err)
-	}
-	if string(migratedData) != string(legacyData) {
-		t.Fatalf("migrated content mismatch: %q", string(migratedData))
-	}
-	info, err := os.Stat(want)
-	if err != nil {
-		t.Fatalf("stat migrated: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("migrated perm = %o, want 0600", perm)
-	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		t.Fatalf("expected legacy backup to remain: %v", err)
-	}
-
-	// Case 2: Both exist -> keep Vane/config.json untouched.
-	newData := []byte(`{"server":"vane.example.com"}`)
-	if err := os.WriteFile(want, newData, 0o600); err != nil {
-		t.Fatalf("overwrite new config: %v", err)
-	}
-	got2, err := resolveConfigPath(base1)
-	if err != nil {
-		t.Fatalf("resolveConfigPath(base1 existing): %v", err)
-	}
-	if got2 != want {
-		t.Fatalf("got path %q, want %q", got2, want)
-	}
-	checkData, err := os.ReadFile(want)
-	if err != nil {
-		t.Fatalf("read existing new config: %v", err)
-	}
-	if string(checkData) != string(newData) {
-		t.Fatalf("existing new config was overwritten: %q", string(checkData))
-	}
-
-	// Case 3: Neither exists -> returns Vane/config.json without creating files.
-	base3 := t.TempDir()
-	got3, err := resolveConfigPath(base3)
-	if err != nil {
-		t.Fatalf("resolveConfigPath(base3): %v", err)
-	}
-	want3 := filepath.Join(base3, "Vane", "config.json")
-	if got3 != want3 {
-		t.Fatalf("got path %q, want %q", got3, want3)
+		t.Fatalf("DefaultConfigPath() = %q, want %q", got, want)
 	}
 }
 
