@@ -63,7 +63,7 @@ type Host interface {
 // NewHandler combines the embedded HTML/CSS/JS frontend, desktop host UI endpoints,
 // and the core Vane JSON API on a single http.Handler.
 func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
-	return NewHandlerWithUpdater(mgr, host, version, newAppUpdater(version))
+	return NewHandlerWithUpdater(mgr, host, version, nil)
 }
 
 // NewHandlerWithUpdater behaves like NewHandler using a caller-owned appUpdater so
@@ -88,8 +88,13 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 		} else {
 			updater = newAppUpdater(version)
 		}
-	} else if cfgDir != "" {
-		updater.SetConfigDir(cfgDir)
+	} else {
+		if mgr != nil {
+			updater.bindConfigIfDefault(mgr.Config)
+		}
+		if cfgDir != "" {
+			updater.SetConfigDir(cfgDir)
+		}
 	}
 	wn := newWhatsNew(cfgDir, version)
 	apiSrv := api.NewServer(mgr, "")

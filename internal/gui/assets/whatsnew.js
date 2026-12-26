@@ -518,8 +518,8 @@ export function openUpdateConfirmModal(u, notesData, { isWeb = false, onConfirm,
   const curVer = String(u.current || '').replace(/^v/i, '');
   const isReady = u.state === 'ready';
   const primaryLabel = isReady
-    ? (u.can_replace ? t('重启更新') : t('打开安装包'))
-    : t('下载并更新');
+    ? (u.can_replace ? t('重启以更新') : t('打开安装包'))
+    : t('下载更新');
 
   openModal(`<div class="editor framed whatsnew update-ask">
     <div class="ehead">

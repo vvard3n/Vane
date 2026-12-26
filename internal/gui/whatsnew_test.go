@@ -154,3 +154,80 @@ func TestQuietButtonsAndWhatsNewOutlineAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateReadyPromptButtonsAndQuietHierarchy(t *testing.T) {
+	cssBytes, err := embeddedAssets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatalf("read assets/app.css: %v", err)
+	}
+	appJSBytes, err := embeddedAssets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read assets/app.js: %v", err)
+	}
+	wnJSBytes, err := embeddedAssets.ReadFile("assets/whatsnew.js")
+	if err != nil {
+		t.Fatalf("read assets/whatsnew.js: %v", err)
+	}
+	i18nBytes, err := embeddedAssets.ReadFile("assets/i18n.js")
+	if err != nil {
+		t.Fatalf("read assets/i18n.js: %v", err)
+	}
+
+	css := string(cssBytes)
+	appJS := string(appJSBytes)
+	wnJS := string(wnJSBytes)
+	i18nJS := string(i18nBytes)
+
+	if strings.Contains(css, ".update.ready") {
+		t.Fatalf("assets/app.css must not highlight header update pill with '.update.ready'")
+	}
+
+	for _, forbidden := range []string{
+		"classList.toggle('ready'",
+		"更新已就绪",
+		"完成后点击顶栏",
+		`class="text primary sm" id="aboutInstallUpdate"`,
+		`class="text primary sm" id="aboutInstallNowBtn"`,
+		`class="text soft-accent sm" id="aboutDownloadBtn"`,
+	} {
+		if strings.Contains(appJS, forbidden) {
+			t.Fatalf("assets/app.js still contains unaligned update UI snippet %q", forbidden)
+		}
+	}
+
+	for _, want := range []string{
+		`t('{v} 已下载', { v: u.latest })`,
+		`class="text sm" id="aboutInstallUpdate"`,
+		`class="text sm" id="aboutInstallNowBtn"`,
+		`class="text sm" id="aboutDownloadBtn"`,
+		`t('重启以更新')`,
+		`t('下载更新')`,
+		`label.textContent = u.error ? t('更新失败') : t('更新');`,
+		`const pillHidden = !!u?.quiet || updatePillHidden(u?.latest);`,
+		`(st === 'ready' || st === 'found' || st === 'available' || (st === 'error' && !!u.retry))`,
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("assets/app.js missing aligned update UI snippet %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		`t('重启以更新')`,
+		`t('下载更新')`,
+	} {
+		if !strings.Contains(wnJS, want) {
+			t.Fatalf("assets/whatsnew.js missing aligned modal button label %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		`'{v} 已下载': '{v} is downloaded'`,
+		`'重启以更新': 'Restart to update'`,
+		`'重启以更新到 {v}': 'Restart to update to {v}'`,
+		`'下载更新': 'Download update'`,
+	} {
+		if !strings.Contains(i18nJS, want) {
+			t.Fatalf("assets/i18n.js missing aligned translation entry %q", want)
+		}
+	}
+}

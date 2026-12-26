@@ -45,7 +45,12 @@ func TestUpdaterEndpointsAndSkipPersistence(t *testing.T) {
 		t.Fatalf("unexpected initial snapshot: %+v", snap)
 	}
 
-	// 2. Skip update persists in config.json and clears with empty version
+	// 2. Skip update persists in config.json, quiets ready/newer releases for 72h, and clears with empty version
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.3.0", Version: "0.3.0"}
+	u.state = "ready"
+	u.mu.Unlock()
+
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/skip", bytes.NewBufferString(`{"version":"v0.3.0"}`)))
 	if rec.Code != http.StatusOK {
@@ -58,14 +63,34 @@ func TestUpdaterEndpointsAndSkipPersistence(t *testing.T) {
 	if exp, err := time.Parse(time.RFC3339, gotCfg.UpdateSkipUntil); err != nil || time.Until(exp) < 71*time.Hour {
 		t.Fatalf("expected ~72h skip expiry, got %q (err=%v)", gotCfg.UpdateSkipUntil, err)
 	}
+	if !u.Snapshot().Quiet {
+		t.Fatalf("expected Snapshot().Quiet == true in ready state after dismissing pill")
+	}
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.3.1", Version: "0.3.1"}
+	u.mu.Unlock()
+	if !u.Snapshot().Quiet {
+		t.Fatalf("expected 72h quiet window to hold across newer releases")
+	}
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.2.0", Version: "0.2.0"}
+	u.state = "latest"
+	u.mu.Unlock()
+	if u.Snapshot().Quiet {
+		t.Fatalf("expected Quiet == false once up to date")
+	}
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.3.1", Version: "0.3.1"}
+	u.state = "ready"
+	u.mu.Unlock()
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/skip", bytes.NewBufferString(`{"version":""}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clear skip: %d %s", rec.Code, rec.Body.String())
 	}
-	if mgr.Config().UpdateSkipVersion != "" {
-		t.Fatalf("expected skip cleared, got %+v", mgr.Config())
+	if mgr.Config().UpdateSkipVersion != "" || u.Snapshot().Quiet {
+		t.Fatalf("expected skip cleared and Quiet == false, got cfg=%+v snap=%+v", mgr.Config(), u.Snapshot())
 	}
 
 	// 3. open-url allows GitHub release tag URLs and blocks arbitrary hosts

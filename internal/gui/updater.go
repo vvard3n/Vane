@@ -79,6 +79,7 @@ type appUpdater struct {
 	runID         string
 	cfgDir        string
 	cfgFn         func() config.Config
+	defaultCfg    bool
 	busyFn        func() (int64, time.Time)
 	autoRestartFn func() bool
 
@@ -126,19 +127,34 @@ func newAppUpdaterWith(
 	busyFn func() (int64, time.Time),
 	autoRestartFn func() bool,
 ) *appUpdater {
+	defaultCfg := false
 	if cfgFn == nil {
 		cfgFn = config.DefaultConfig
+		defaultCfg = true
 	}
 	return &appUpdater{
 		version:       version,
 		target:        update.DetectTarget(),
 		runID:         strconv.FormatInt(time.Now().UnixNano(), 36),
 		cfgFn:         cfgFn,
+		defaultCfg:    defaultCfg,
 		busyFn:        busyFn,
 		autoRestartFn: autoRestartFn,
 		state:         "idle",
 		stopCh:        make(chan struct{}),
 	}
+}
+
+func (u *appUpdater) bindConfigIfDefault(fn func() config.Config) {
+	if fn == nil {
+		return
+	}
+	u.mu.Lock()
+	if u.defaultCfg {
+		u.cfgFn = fn
+		u.defaultCfg = false
+	}
+	u.mu.Unlock()
 }
 
 func (u *appUpdater) SetConfigDir(dir string) {
@@ -333,9 +349,6 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 	if u.hasAsset && canOpenPkgFor(runtime.GOOS, u.asset.Name, u.target.CanReplace, update.IsNoGUI()) {
 		out.CanOpenPkg = true
 	}
-	if out.Latest != "" && (!cfg.IsUpdateShowPill() || isSkipActive(cfg, out.Latest)) {
-		out.Quiet = true
-	}
 
 	switch u.state {
 	case "found", "available", "downloading", "ready":
@@ -350,6 +363,9 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 			out.HasUpdate = true
 			out.Status = "update_available"
 		}
+	}
+	if out.HasUpdate && out.Latest != "" && (!cfg.IsUpdateShowPill() || isSkipActive(cfg, out.Latest)) {
+		out.Quiet = true
 	}
 	return out
 }
@@ -372,7 +388,7 @@ func canOpenPkgFor(goos, assetName string, canReplace, nogui bool) bool {
 }
 
 func isSkipActive(cfg config.Config, ver string) bool {
-	if cfg.UpdateSkipVersion == "" || cfg.UpdateSkipVersion != ver || cfg.UpdateSkipUntil == "" {
+	if ver == "" || cfg.UpdateSkipUntil == "" {
 		return false
 	}
 	exp, err := time.Parse(time.RFC3339, cfg.UpdateSkipUntil)

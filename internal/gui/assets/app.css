@@ -1546,7 +1546,7 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .update {
   align-self: center; display: inline-flex; align-items: center; gap: 4px;
   max-width: 22em; overflow: hidden;
-  height: 22px; margin-right: 4px; padding: 0 9px 0 7px; border-radius: 999px;
+  height: 22px; margin-right: 6px; padding: 0 9px 0 7px; border-radius: 999px;
   font-size: 11.5px; font-weight: calc(560 + var(--ui-shift, 0)); letter-spacing: .005em; white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--accent); background: var(--accent-soft);
@@ -1558,13 +1558,8 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .update:hover { background: var(--accent); color: var(--accent-fg); }
 .update:active { transform: scale(.96); }
 .update.busy { pointer-events: none; opacity: .78; }
-.update.ready {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-.update.ready:hover { filter: brightness(1.06); }
 .update-hide {
-  position: absolute; top: -7px; right: -2px; width: 14px; height: 14px; border-radius: 50%;
+  position: absolute; top: -9px; right: -3px; width: 14px; height: 14px; border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); background: var(--card);
   box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .14);
@@ -1573,7 +1568,7 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .update-wrap:hover .update-hide { opacity: 1; pointer-events: auto; }
 .update-hide:focus-visible { opacity: 1; pointer-events: auto; }
 .update-hide:hover { color: var(--fg); }
-.update[hidden] + .update-hide, .update.busy + .update-hide { display: none; }
+.update-hide[hidden], .update[hidden] + .update-hide, .update.busy + .update-hide { display: none; }
 @keyframes update-in {
   from { opacity: 0; max-width: 0; margin-right: 0; padding: 0; }
 }
