@@ -3,16 +3,20 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"vane/internal/applog"
 	"vane/internal/config"
 	"vane/internal/gui"
+	"vane/internal/sysproxy"
 	"vane/internal/tunnel"
 	_ "vane/internal/tunnel/anyconnect"
 	_ "vane/internal/tunnel/ikev2"
+	"vane/internal/uninstall"
 )
 
 var version = "1.1.0"
@@ -30,6 +34,37 @@ func main() {
 		return
 	}
 
+	if sub == "uninstall" {
+		ufs := flag.NewFlagSet("vane uninstall", flag.ExitOnError)
+		var (
+			keepData  bool
+			dataAfter int
+		)
+		ufs.BoolVar(&keepData, "keep-data", false, "keep configuration, logs, and caches")
+		ufs.IntVar(&dataAfter, "data-after", 0, "wait for PID to exit, then delete Vane data directories")
+		_ = ufs.Parse(args)
+		if dataAfter > 0 {
+			rep := uninstall.AfterExit(dataAfter, 30*time.Second)
+			if rep.Failed() {
+				os.Exit(1)
+			}
+			return
+		}
+		// Best-effort restore of system proxy before removing data.
+		_ = sysproxy.NewDefaultController(nil).Disable()
+		rep := uninstall.Run(keepData)
+		for _, line := range rep.Says() {
+			fmt.Println(line)
+		}
+		if rep.Exe != "" {
+			fmt.Printf("Executable left at: %s\n", rep.Exe)
+		}
+		if rep.Failed() {
+			os.Exit(1)
+		}
+		return
+	}
+
 	fs := flag.NewFlagSet("vane", flag.ExitOnError)
 	var (
 		configPath  string
@@ -43,6 +78,7 @@ func main() {
 	fs.BoolVar(&autoConnect, "connect", false, "connect active IKEv2 profile on startup")
 	_ = fs.Parse(args)
 
+	var migratedFrom string
 	if configPath == "" {
 		p, err := config.DefaultConfigPath()
 		if err != nil {
@@ -50,6 +86,24 @@ func main() {
 			os.Exit(1)
 		}
 		configPath = p
+		if from, migrated, merr := config.MigrateLegacyConfig(configPath); merr != nil {
+			fmt.Fprintf(os.Stderr, "migrate legacy config: %v\n", merr)
+		} else if migrated {
+			migratedFrom = from
+		}
+	}
+
+	mode := sub
+	if mode == "" {
+		mode = "desktop"
+	}
+	if _, err := applog.Start(version, mode); err != nil {
+		fmt.Fprintf(os.Stderr, "start log file: %v\n", err)
+	} else {
+		defer applog.Stop()
+	}
+	if migratedFrom != "" {
+		log.Printf("migrated config from %s to %s", migratedFrom, configPath)
 	}
 
 	cfg, err := config.Load(configPath)
@@ -93,7 +147,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (supported: app, tray, web, version)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown command %q (supported: app, tray, web, version, uninstall)\n", sub)
 		os.Exit(2)
 	}
 }

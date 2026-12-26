@@ -94,3 +94,71 @@ func TestUpdaterEndpointsAndSkipPersistence(t *testing.T) {
 		t.Fatalf("expected 400 missing SHA256, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestUpdaterAutoPrefsUsingAndWaitCancel(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	f := false
+	cfg.UpdateAuto = &f
+	cfg.UpdateAutoDownload = &f
+	cfg.UpdateShowPill = &f
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	host := &stubHost{}
+	u := newAppUpdaterWith("0.2.0", mgr.Config, func() (int64, time.Time) {
+		return 2, time.Time{}
+	}, nil)
+	h := NewHandlerWithUpdater(mgr, host, "0.2.0", u)
+
+	// Snapshot reflects auto_off, active_conns, and quiet pill state.
+	u.mu.Lock()
+	u.rel = &update.Release{Tag: "v0.3.0", Version: "0.3.0"}
+	u.state = "found"
+	u.mu.Unlock()
+
+	snap := u.Snapshot()
+	if !snap.AutoOff || !snap.Quiet || snap.ActiveConns != 2 {
+		t.Fatalf("unexpected snapshot flags: autoOff=%v quiet=%v conns=%d", snap.AutoOff, snap.Quiet, snap.ActiveConns)
+	}
+
+	// POST /api/ui/update/using updates NoteUse.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/using", bytes.NewBufferString(`{"open":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ui/update/using: %d %s", rec.Code, rec.Body.String())
+	}
+	if !u.inUseAt(time.Now()) {
+		t.Fatalf("expected inUseAt == true after NoteUse(true)")
+	}
+
+	// waitIdle + InstallWhen("cancel") aborts wait and records autoSkip.
+	u.mu.Lock()
+	u.state = "ready"
+	u.mu.Unlock()
+	u.waitIdle(func() bool { return true }, false)
+	if !u.Snapshot().Waiting {
+		t.Fatalf("expected Waiting == true")
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/update/install", bytes.NewBufferString(`{"when":"cancel"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ui/update/install cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	if u.Snapshot().Waiting {
+		t.Fatalf("expected Waiting == false after cancel")
+	}
+	u.mu.Lock()
+	skip := u.autoSkip
+	u.mu.Unlock()
+	if skip != "v0.3.0" {
+		t.Fatalf("expected autoSkip v0.3.0, got %q", skip)
+	}
+}

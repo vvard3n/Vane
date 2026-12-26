@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"vane/internal/api"
+	"vane/internal/applog"
 	"vane/internal/autostart"
 	"vane/internal/config"
 	"vane/internal/fonts"
 	"vane/internal/sysinfo"
 	"vane/internal/tunnel"
+	"vane/internal/update"
 )
 
 const (
@@ -54,6 +56,7 @@ type Host interface {
 	QuitImmediate()
 	Restart()
 	OpenConfigDir() error
+	OpenLogDir() error
 	OpenURL(target string) error
 }
 
@@ -66,9 +69,29 @@ func NewHandler(mgr *tunnel.Manager, host Host, version string) http.Handler {
 // NewHandlerWithUpdater behaves like NewHandler using a caller-owned appUpdater so
 // desktop/web entrypoints can manage background checks and clean shutdown.
 func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updater *appUpdater) http.Handler {
-	if updater == nil {
-		updater = newAppUpdater(version)
+	cfgDir := ""
+	if mgr != nil {
+		cfgDir = filepath.Dir(mgr.ConfigPath())
 	}
+	if updater == nil {
+		if mgr != nil {
+			updater = newAppUpdaterWith(
+				version,
+				mgr.Config,
+				func() (int64, time.Time) {
+					st := mgr.Status()
+					return st.Proxy.ActiveConns, time.Time{}
+				},
+				nil,
+			)
+			updater.SetConfigDir(cfgDir)
+		} else {
+			updater = newAppUpdater(version)
+		}
+	} else if cfgDir != "" {
+		updater.SetConfigDir(cfgDir)
+	}
+	wn := newWhatsNew(cfgDir, version)
 	apiSrv := api.NewServer(mgr, "")
 	sub, err := fs.Sub(embeddedAssets, "assets")
 	if err != nil {
@@ -309,6 +332,13 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 		}
 		cfgPath := mgr.ConfigPath()
 		cfgDir := filepath.Dir(cfgPath)
+		logPath := applog.Current()
+		logActive := logPath != ""
+		if logPath == "" {
+			if lp, err := applog.Path(); err == nil {
+				logPath = lp
+			}
+		}
 		listenAddr := mgr.Status().Proxy.ListenAddr
 		if listenAddr == "" {
 			listenAddr = mgr.Config().ListenAddr
@@ -321,6 +351,9 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 			"config_dir":         cfgDir,
 			"config_dir_display": abbreviateHome(cfgDir),
 			"config_path":        cfgPath,
+			"log_path":           logPath,
+			"log_path_display":   abbreviateHome(logPath),
+			"log_active":         logActive,
 			"listen_addr":        listenAddr,
 			"memory_bytes":       sysinfo.ProcessTreeRSS(),
 			"log_count":          len(mgr.LogBuffer().Entries(0)),
@@ -343,11 +376,17 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 			writeUIError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		if req.Target != "config_dir" {
+		var err error
+		switch req.Target {
+		case "config_dir":
+			err = host.OpenConfigDir()
+		case "log_dir":
+			err = host.OpenLogDir()
+		default:
 			writeUIError(w, http.StatusBadRequest, "unsupported path target")
 			return
 		}
-		if err := host.OpenConfigDir(); err != nil {
+		if err != nil {
 			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -387,8 +426,100 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		if r.URL.Query().Get("fresh") == "1" {
+			updater.RefreshIfStale()
+		}
 		writeUIJSON(w, http.StatusOK, updater.Snapshot())
 	})
+
+	mux.HandleFunc("/api/ui/update/using", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			Open bool `json:"open"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		updater.NoteUse(req.Open)
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/update/notes", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		snap := updater.Snapshot()
+		ahead, total := wn.waitingNotes(r.Context(), snap)
+		if ahead == nil {
+			ahead = []update.Note{}
+		}
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"latest":   snap.Latest,
+			"releases": ahead,
+			"total":    total,
+		})
+	})
+
+	mux.HandleFunc("/api/ui/whatsnew", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		all := r.URL.Query().Get("all") != ""
+		if c := backCountFromRequest(r); all && c > 0 {
+			writeUIJSON(w, http.StatusOK, wn.before(r.Context(), c))
+			return
+		}
+		if all && update.Released(version) {
+			snap := updater.Snapshot()
+			if ahead, total := wn.waitingNotes(r.Context(), snap); len(ahead) > 0 {
+				writeUIJSON(w, http.StatusOK, whatsNewJSON{
+					Current:  version,
+					Releases: ahead,
+					Total:    total,
+					URL:      update.ReleasePage(version),
+				})
+				return
+			}
+		}
+		when := config.WhatsNewBefore
+		if mgr != nil {
+			when = mgr.Config().EffectiveWhatsNewWhen()
+		}
+		writeUIJSON(w, http.StatusOK, wn.get(r.Context(), all, when))
+	})
+
+	mux.HandleFunc("/api/ui/whatsnew/seen", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		wn.seen()
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/ui/whatsnew/today", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if err := wn.setQuietToday(req.On); err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeUIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	registerUninstallRoutes(mux, mgr, host)
 
 	mux.HandleFunc("/api/ui/check-update", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -421,8 +552,14 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		var req struct {
+			When string `json:"when"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
 		showWindow := mgr.Config().IsShowWindowOnStart()
-		if err := updater.Install(host, showWindow); err != nil {
+		if err := updater.InstallWhen(host, showWindow, strings.TrimSpace(req.When)); err != nil {
 			writeUIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -522,8 +659,18 @@ func resolveAllowedURL(target string) (string, error) {
 		}
 		return autostart.LoginItemsURL, nil
 	default:
-		if strings.HasPrefix(target, vaneReleasesURL+"/") && !strings.ContainsAny(target, " \t\r\n") {
-			return target, nil
+		if !strings.ContainsAny(target, " \t\r\n?#") {
+			for _, prefix := range []string{
+				vaneRepoURL + "/releases/",
+				vaneRepoURL + "/issues/",
+				vaneRepoURL + "/pull/",
+				vaneRepoURL + "/commit/",
+				vaneRepoURL + "/compare/",
+			} {
+				if strings.HasPrefix(target, prefix) {
+					return target, nil
+				}
+			}
 		}
 		if target == vaneReleasesURL {
 			return vaneReleasesURL, nil

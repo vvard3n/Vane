@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"vane/internal/appdir"
 	"vane/internal/fonts"
 )
 
@@ -45,6 +47,10 @@ const (
 	LangSystem = "system"
 	LangZH     = "zh"
 	LangEN     = "en"
+
+	WhatsNewBefore = "before"
+	WhatsNewAfter  = "after"
+	WhatsNewOff    = "off"
 )
 
 // Rule represents a single split-tunneling rule.
@@ -205,21 +211,27 @@ type Config struct {
 	Rules []Rule `json:"rules"`
 
 	// Desktop UI & appearance preferences (Magpie quiet surface design system)
-	Theme             string      `json:"theme,omitempty"`                // "system", "light", "dark"
-	Accent            string      `json:"accent,omitempty"`               // "" (default indigo) or preset key
-	HighContrast      bool        `json:"high_contrast,omitempty"`        // stronger hairlines and text contrast
-	ReduceMotion      bool        `json:"reduce_motion,omitempty"`        // suppress slide/spring transitions
-	TextSize          int         `json:"text_size,omitempty"`            // 100, 110, 115, 120, 125, 150
-	Lang              string      `json:"lang,omitempty"`                 // "system", "zh", "en"
-	UIFont            *fonts.Face `json:"ui_font,omitempty"`              // nil = system default
-	ConfirmQuit       *bool       `json:"confirm_quit,omitempty"`         // default true: confirm before quitting
-	ShowWindowOnStart *bool       `json:"show_window_on_start,omitempty"` // default true: show main window on normal launch
-	LightweightMode   *bool       `json:"lightweight_mode,omitempty"`     // default true: release hidden WebViews after ~1 min idle to reclaim memory
-	ShowInDock        string      `json:"show_in_dock,omitempty"`         // "when_open", "always", "never"
-	TrayClick         string      `json:"tray_click,omitempty"`           // "panel", "window"
-	TrayRateMode      string      `json:"tray_rate_mode,omitempty"`       // "off", "connected", "always"
-	UpdateSkipVersion string      `json:"update_skip_version,omitempty"`  // version hidden from top-bar update pill
-	UpdateSkipUntil   string      `json:"update_skip_until,omitempty"`    // RFC3339 expiry for update pill skip
+	Theme              string      `json:"theme,omitempty"`                // "system", "light", "dark"
+	Accent             string      `json:"accent,omitempty"`               // "" (default indigo) or preset key
+	HighContrast       bool        `json:"high_contrast,omitempty"`        // stronger hairlines and text contrast
+	ReduceMotion       bool        `json:"reduce_motion,omitempty"`        // suppress slide/spring transitions
+	TextSize           int         `json:"text_size,omitempty"`            // 100, 110, 115, 120, 125, 150
+	Lang               string      `json:"lang,omitempty"`                 // "system", "zh", "en"
+	UIFont             *fonts.Face `json:"ui_font,omitempty"`              // nil = system default
+	ConfirmQuit        *bool       `json:"confirm_quit,omitempty"`         // default true: confirm before quitting
+	ShowWindowOnStart  *bool       `json:"show_window_on_start,omitempty"` // default true: show main window on normal launch
+	LightweightMode    *bool       `json:"lightweight_mode,omitempty"`     // default true: release hidden WebViews after ~1 min idle to reclaim memory
+	ShowInDock         string      `json:"show_in_dock,omitempty"`         // "when_open", "always", "never"
+	TrayClick          string      `json:"tray_click,omitempty"`           // "panel", "window"
+	TrayRateMode       string      `json:"tray_rate_mode,omitempty"`       // "off", "connected", "always"
+	UpdateSkipVersion  string      `json:"update_skip_version,omitempty"`  // version hidden from top-bar update pill
+	UpdateSkipUntil    string      `json:"update_skip_until,omitempty"`    // RFC3339 expiry for update pill skip
+	UpdateAuto         *bool       `json:"update_auto,omitempty"`          // default true: check for updates automatically
+	UpdateIntervalMin  int         `json:"update_interval_min,omitempty"`  // 30, 60, 360 (default), 1440
+	UpdateAutoDownload *bool       `json:"update_auto_download,omitempty"` // default true: download found updates automatically
+	UpdateAutoRestart  bool        `json:"update_auto_restart,omitempty"`  // default false: restart automatically once downloaded & idle
+	UpdateShowPill     *bool       `json:"update_show_pill,omitempty"`     // default true: show top-bar update pill
+	WhatsNewWhen       string      `json:"whats_new_when,omitempty"`       // "before" (default), "after", "off"
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -248,26 +260,76 @@ func (c Config) IsShowWindowOnStart() bool {
 	return *c.ShowWindowOnStart
 }
 
+// IsUpdateAuto returns whether automatic background update checks are enabled (defaults to true).
+func (c Config) IsUpdateAuto() bool {
+	if c.UpdateAuto == nil {
+		return true
+	}
+	return *c.UpdateAuto
+}
+
+// IsUpdateAutoDownload returns whether found updates are downloaded automatically (defaults to true).
+func (c Config) IsUpdateAutoDownload() bool {
+	if c.UpdateAutoDownload == nil {
+		return true
+	}
+	return *c.UpdateAutoDownload
+}
+
+// IsUpdateShowPill returns whether the top-bar update pill is enabled (defaults to true).
+func (c Config) IsUpdateShowPill() bool {
+	if c.UpdateShowPill == nil {
+		return true
+	}
+	return *c.UpdateShowPill
+}
+
+// EffectiveUpdateInterval returns the normalized update check interval in minutes (default 360).
+func (c Config) EffectiveUpdateInterval() int {
+	switch c.UpdateIntervalMin {
+	case 30, 60, 360, 1440:
+		return c.UpdateIntervalMin
+	default:
+		return 360
+	}
+}
+
+// EffectiveWhatsNewWhen returns when release notes are shown automatically (default "before").
+func (c Config) EffectiveWhatsNewWhen() string {
+	switch c.WhatsNewWhen {
+	case WhatsNewAfter, WhatsNewOff:
+		return c.WhatsNewWhen
+	default:
+		return WhatsNewBefore
+	}
+}
+
 // DefaultConfig returns a sensible default configuration.
 // Profiles is intentionally left nil so Load() can migrate legacy single-profile configs seamlessly.
 func DefaultConfig() Config {
 	return Config{
-		Protocol:          ProtocolIKEv2,
-		AuthMode:          AuthModeEAP,
-		MTU:               1400,
-		RequestIPv6:       false,
-		ListenAddr:        "127.0.0.1:10808",
-		RoutingMode:       RoutingModeVPNOnly,
-		AutoReconnect:     true,
-		Theme:             ThemeSystem,
-		TextSize:          100,
-		Lang:              LangSystem,
-		ConfirmQuit:       boolPtr(true),
-		ShowWindowOnStart: boolPtr(true),
-		LightweightMode:   boolPtr(true),
-		ShowInDock:        DockWhenOpen,
-		TrayClick:         TrayClickPanel,
-		TrayRateMode:      TrayRateConnected,
+		Protocol:           ProtocolIKEv2,
+		AuthMode:           AuthModeEAP,
+		MTU:                1400,
+		RequestIPv6:        false,
+		ListenAddr:         "127.0.0.1:10808",
+		RoutingMode:        RoutingModeVPNOnly,
+		AutoReconnect:      true,
+		Theme:              ThemeSystem,
+		TextSize:           100,
+		Lang:               LangSystem,
+		ConfirmQuit:        boolPtr(true),
+		ShowWindowOnStart:  boolPtr(true),
+		LightweightMode:    boolPtr(true),
+		ShowInDock:         DockWhenOpen,
+		TrayClick:          TrayClickPanel,
+		TrayRateMode:       TrayRateConnected,
+		UpdateAuto:         boolPtr(true),
+		UpdateIntervalMin:  360,
+		UpdateAutoDownload: boolPtr(true),
+		UpdateAutoRestart:  false,
+		UpdateShowPill:     boolPtr(true),
+		WhatsNewWhen:       WhatsNewBefore,
 		Rules: []Rule{
 			{Type: "DOMAIN-SUFFIX", Value: "corp.internal", Comment: "Example internal domain", Enabled: false},
 			{Type: "IP-CIDR", Value: "10.0.0.0/8", Comment: "Example private subnet", Enabled: false},
@@ -275,13 +337,97 @@ func DefaultConfig() Config {
 	}
 }
 
-// DefaultConfigPath returns ~/Library/Application Support/Vane/config.json on macOS.
+// DefaultConfigPath returns ~/.config/vane/config.json (or $XDG_CONFIG_HOME/vane/config.json).
 func DefaultConfigPath() (string, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := appdir.ConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Vane", "config.json"), nil
+	return filepath.Join(dir, "config.json"), nil
+}
+
+// MigrateLegacyConfig copies config.json and rulesets/ from the legacy UserConfigDir/Vane
+// directory to newConfigPath when newConfigPath does not yet exist. Existing legacy files
+// are preserved untouched.
+func MigrateLegacyConfig(newConfigPath string) (string, bool, error) {
+	if _, err := os.Stat(newConfigPath); err == nil {
+		return "", false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", false, fmt.Errorf("stat target config: %w", err)
+	}
+
+	legacyDir, err := appdir.LegacyConfigDir()
+	if err != nil || legacyDir == "" {
+		return "", false, nil
+	}
+	oldConfigPath := filepath.Join(legacyDir, "config.json")
+	oldInfo, err := os.Stat(oldConfigPath)
+	if err != nil || oldInfo.IsDir() {
+		return "", false, nil
+	}
+
+	newDir := filepath.Dir(newConfigPath)
+	if newDirInfo, err := os.Stat(newDir); err == nil {
+		if oldDirInfo, oerr := os.Stat(legacyDir); oerr == nil && os.SameFile(newDirInfo, oldDirInfo) {
+			return "", false, nil
+		}
+	}
+
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		return "", false, fmt.Errorf("mkdir new config dir: %w", err)
+	}
+
+	if err := copyFileAtomic(oldConfigPath, newConfigPath, 0o600); err != nil {
+		return "", false, fmt.Errorf("migrate config.json: %w", err)
+	}
+
+	// Best-effort copy of rulesets/ cache directory.
+	oldRulesets := filepath.Join(legacyDir, "rulesets")
+	if entries, err := os.ReadDir(oldRulesets); err == nil {
+		newRulesets := filepath.Join(newDir, "rulesets")
+		if os.MkdirAll(newRulesets, 0o700) == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				src := filepath.Join(oldRulesets, e.Name())
+				dst := filepath.Join(newRulesets, e.Name())
+				if _, statErr := os.Stat(dst); errors.Is(statErr, os.ErrNotExist) {
+					_ = copyFileAtomic(src, dst, 0o600)
+				}
+			}
+		}
+	}
+
+	return legacyDir, true, nil
+}
+
+func copyFileAtomic(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Normalize fills empty defaults, migrates legacy single-profile fields into Profiles, and syncs active fields.
@@ -365,6 +511,17 @@ func (c *Config) Normalize() {
 	default:
 		c.TrayRateMode = TrayRateConnected
 	}
+	if c.UpdateAuto == nil {
+		c.UpdateAuto = boolPtr(true)
+	}
+	c.UpdateIntervalMin = c.EffectiveUpdateInterval()
+	if c.UpdateAutoDownload == nil {
+		c.UpdateAutoDownload = boolPtr(true)
+	}
+	if c.UpdateShowPill == nil {
+		c.UpdateShowPill = boolPtr(true)
+	}
+	c.WhatsNewWhen = c.EffectiveWhatsNewWhen()
 
 	// Migrate legacy top-level single-profile config into Profiles when Profiles is empty.
 	if len(c.Profiles) == 0 {

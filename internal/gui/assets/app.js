@@ -23,6 +23,7 @@ import {
   splitRate,
 } from './ui.js';
 import { currentLang, setLang, t } from './i18n.js';
+import { openWhatsNewModal, openUpdateConfirmModal } from './whatsnew.js';
 
 const params = new URLSearchParams(window.location.search);
 const isPanel = params.get('mode') === 'panel';
@@ -2120,14 +2121,239 @@ function renderLogs() {
 }
 
 // 6. Settings View (General grouped cards + Advanced + About + top-bar live search)
-function prefRow(id, searchText, title, subHTML, controlHTML, { cls = '', extra = '' } = {}) {
+function prefRow(id, searchText, title, subHTML, controlHTML, { cls = '', extra = '', titleHTML = '' } = {}) {
   return `<div class="row pref${cls ? ' ' + cls : ''}"${id ? ` id="${id}"` : ''} data-search="${esc(searchText)}"${extra}>
     <div class="who">
-      <div class="name">${esc(title)}</div>
+      <div class="name">${titleHTML || esc(title)}</div>
       ${subHTML ? subHTML : ''}
     </div>
     ${controlHTML}
   </div>`;
+}
+
+function confirmModalDialog(title, message, okLabel, danger = true) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal();
+      resolve(val);
+    };
+    openModal(
+      `<div class="ehead">
+        <div><h2>${esc(title)}</h2></div>
+        <button type="button" class="icon" id="cfmClose" title="${esc(t('关闭'))}">${ICONS.close}</button>
+      </div>
+      <div class="ebody">
+        <p style="margin:0;font-size:13px;line-height:1.55;color:var(--fg-2)">${esc(message)}</p>
+      </div>
+      <div class="ebar">
+        <div class="ebar-left"></div>
+        <div class="ebar-right">
+          <button type="button" class="text action" id="cfmCancel">${esc(t('取消'))}</button>
+          <button type="button" class="text ${danger ? 'danger-fill' : 'primary'}" id="cfmOk">${esc(okLabel)}</button>
+        </div>
+      </div>`,
+      {
+        narrow: true,
+        onMount: (dlg) => {
+          dlg.querySelector('#cfmClose')?.addEventListener('click', () => finish(false));
+          dlg.querySelector('#cfmCancel')?.addEventListener('click', () => finish(false));
+          dlg.querySelector('#cfmOk')?.addEventListener('click', () => finish(true));
+          dlg.querySelector('#cfmCancel')?.focus();
+        },
+        onClose: () => {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        },
+      }
+    );
+  });
+}
+
+async function uninstallVane(btn) {
+  const confirmed = await confirmModalDialog(
+    t('卸载 Vane？'),
+    t('将断开当前 VPN 隧道并还原系统代理、移除开机自启项；随后退出 Vane 并删除配置目录（~/.config/vane）、日志文件与缓存。应用本体将保留在原位置，可手动移入废纸篓。'),
+    t('卸载'),
+    true
+  );
+  if (!confirmed) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/ui/uninstall', {});
+    if (r?.failed) {
+      const left = (r.says || [])
+        .filter((l) => l.startsWith('!'))
+        .map((l) => l.slice(2))
+        .join('; ');
+      const retry = await confirmModalDialog(
+        t('部分卸载步骤未能完成'),
+        t('尚未删除数据文件，Vane 仍在运行。未完成项：{left}', { left: left || t('未知错误') }),
+        t('重试'),
+        true
+      );
+      if (retry) return uninstallVane(btn);
+      return;
+    }
+    await api('POST', '/api/ui/uninstall/finish', {});
+  } catch (err) {
+    showToast(err.message, 'err', 4200);
+  } finally {
+    if (btn?.isConnected) btn.disabled = false;
+  }
+}
+
+async function openWhatsNewFromSettings(btn, last = '') {
+  if (btn) btn.disabled = true;
+  let w = null;
+  try {
+    w = await api('GET', '/api/ui/whatsnew?all=1' + (last ? '&last=' + encodeURIComponent(last) : ''));
+  } catch {
+    w = null;
+  } finally {
+    if (btn?.isConnected) btn.disabled = false;
+  }
+  const list = w?.releases || [];
+  const failed = !w || !!w.error;
+  if (!list.length && !w?.current) {
+    showToast(t('未能加载更新说明'), 'err');
+    return;
+  }
+  openWhatsNewModal({
+    releases: list,
+    auto: false,
+    failed,
+    current: w?.current || state.meta.version,
+    url: w?.url || '',
+    last,
+    total: w?.total || 0,
+    isWeb: state.meta.mode === 'web',
+    onRangeChange: (nextLast) => openWhatsNewFromSettings(null, nextLast),
+    onRetry: () => openWhatsNewFromSettings(null, last),
+  });
+}
+
+async function openUpdateWithNotes(u) {
+  if (!u) return;
+  const when = state.config?.whats_new_when || 'before';
+  if (when !== 'before' || (u.state !== 'ready' && u.state !== 'found')) {
+    openUpdateModal(u);
+    return;
+  }
+  let notesData = null;
+  try {
+    notesData = await Promise.race([
+      api('GET', '/api/ui/update/notes'),
+      new Promise((r) => setTimeout(() => r(null), 6000)),
+    ]);
+  } catch {
+    notesData = null;
+  }
+  const hasNotes = (notesData?.releases?.length > 0) || !!(u.notes || '').trim();
+  if (!hasNotes) {
+    openUpdateModal(u);
+    return;
+  }
+  openUpdateConfirmModal(u, notesData, {
+    isWeb: state.meta.mode === 'web',
+    onOpenBasic: () => openUpdateModal(u),
+    onConfirm: () => {
+      if (u.state === 'ready') triggerInstallUpdate(u);
+      else if (u.can_replace || u.can_open_pkg) startUpdateDownload();
+      else openUpdateModal(u);
+    },
+  });
+}
+
+// Lightweight hover hint card for Settings › About (Magpie .set-hint)
+let aboutHintInited = false;
+function initAboutHoverHints() {
+  if (aboutHintInited) return;
+  aboutHintInited = true;
+
+  const card = document.createElement('div');
+  card.className = 'set-hint';
+  card.setAttribute('aria-hidden', 'true');
+  card.hidden = true;
+  document.body.appendChild(card);
+
+  let activeRow = null;
+  let waitTimer = 0;
+
+  const hide = () => {
+    clearTimeout(waitTimer);
+    activeRow = null;
+    card.classList.remove('on');
+    card.hidden = true;
+  };
+
+  const hintSubs = (row) =>
+    [...row.querySelectorAll(':scope > .who > .sub')]
+      .filter((s) => !s.hidden && getComputedStyle(s).getPropertyValue('--hint').trim() === '1' && s.textContent.trim());
+
+  const showFor = (row) => {
+    const subs = row?.isConnected ? hintSubs(row) : [];
+    if (!subs.length) return hide();
+    card.replaceChildren(
+      ...subs.map((s) => {
+        const p = document.createElement('p');
+        p.textContent = s.textContent.trim();
+        return p;
+      })
+    );
+    card.hidden = false;
+    const box = row.getBoundingClientRect();
+    const who = (row.querySelector(':scope > .who') || row).getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(card).paddingLeft) || 0;
+    const w = card.offsetWidth;
+    const h = card.offsetHeight;
+    const left = Math.max(16, Math.min(who.left - pad, window.innerWidth - 16 - w));
+    const under = window.innerHeight - 8 - (box.bottom + 4);
+    const above = box.top - 52;
+    const below = h <= under || under >= above;
+    const top = Math.max(52, below ? Math.min(box.bottom + 4, window.innerHeight - 8 - h) : box.top - 4 - h);
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+    requestAnimationFrame(() => {
+      if (activeRow === row) card.classList.add('on');
+    });
+  };
+
+  const rowOf = (el) => (el instanceof Element ? el.closest('#view-settings .set-part[data-part="about"] .row.pref') : null);
+
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') return;
+    const r = rowOf(e.target);
+    if (r === activeRow) return;
+    hide();
+    if (!r) return;
+    activeRow = r;
+    waitTimer = setTimeout(() => showFor(r), 400);
+  }, { passive: true });
+
+  document.addEventListener('pointerout', (e) => {
+    if (!e.relatedTarget) hide();
+  });
+  document.addEventListener('pointerdown', hide, true);
+  document.addEventListener('scroll', hide, { passive: true, capture: true });
+  document.addEventListener('focusin', (e) => {
+    let key = true;
+    try { key = e.target.matches(':focus-visible'); } catch {}
+    if (!key) return;
+    const r = rowOf(e.target);
+    if (r === activeRow) return;
+    hide();
+    if (!r) return;
+    activeRow = r;
+    showFor(r);
+  });
+  document.addEventListener('focusout', (e) => {
+    if (rowOf(e.relatedTarget) !== activeRow) hide();
+  });
 }
 
 function openLicenseModal() {
@@ -2200,7 +2426,10 @@ function renderSettings() {
     arch: '',
     go_version: '',
     config_dir: '',
-    config_dir_display: '~/.config/Vane',
+    config_dir_display: '~/.config/vane',
+    log_path: '',
+    log_path_display: '',
+    log_active: false,
     listen_addr: state.status.proxy?.listen_addr || c.listen_addr || '127.0.0.1:10808',
     memory_bytes: 0,
     log_count: state.logs.length,
@@ -2217,19 +2446,28 @@ function renderSettings() {
   } else if (u?.state === 'downloading') {
     versionSub = formatUpdateProgress(u);
   } else if (u?.state === 'ready') {
-    versionSub = u.can_replace
-      ? t('下载已完成，点击重启以完成更新至 {v}', { v: u.latest })
-      : t('安装包已校验完成，点击打开以完成更新。');
+    if (u.waiting) {
+      versionSub = t('已下载 {v}，等待连接空闲后自动重启更新', { v: u.latest });
+    } else if (u.gave_up) {
+      versionSub = t('已下载 {v}（连接持续繁忙，将在下次重启或退出时更新）', { v: u.latest });
+    } else {
+      versionSub = u.can_replace
+        ? t('下载已完成，点击重启以完成更新至 {v}', { v: u.latest })
+        : t('安装包已校验完成，点击打开以完成更新。');
+    }
   } else if (u?.state === 'error' && u.retry) {
     versionSub = t('更新失败：{err}（点击重试）', { err: u.error || '' });
   } else if (u?.state === 'error' && u.error) {
     versionSub = t('检查更新失败：{err}', { err: u.error });
   } else if (u?.state === 'found' || u?.state === 'available' || state.updateCheck.status === 'update_available') {
-    versionSub = t('发现新版本 {v}', { v: u?.latest || state.updateCheck.latest });
+    const sizeNote = u?.size > 0 ? ` · ${formatBytes(u.size)}` : '';
+    versionSub = t('发现新版本 {v}', { v: u?.latest || state.updateCheck.latest }) + sizeNote;
   } else if (u?.state === 'latest' || state.updateCheck.status === 'up_to_date') {
     versionSub = t('已是最新');
   } else if (u?.state === 'no_release' || state.updateCheck.status === 'no_release') {
     versionSub = t('暂无已发布的 Release');
+  } else if (c.update_auto === false) {
+    versionSub = t('自动更新已关闭');
   }
 
   const memText = ab.memory_bytes > 0 ? formatBytes(ab.memory_bytes) : '--';
@@ -2351,16 +2589,27 @@ function renderSettings() {
       ], c.verbose_log ? '1' : '0')),
   ].filter(Boolean);
 
-  // About Group 1: Version & Updates
+  // About Group 1: Version & Updates (aligned with Magpie)
+  const updateAutoOn = c.update_auto !== false;
+  const updateAutoDL = c.update_auto_download !== false;
+  const updateShowPill = c.update_show_pill !== false;
+  const wnWhen = c.whats_new_when || 'before';
+  const wnWhenLabels = { off: t('不显示'), before: t('更新前'), after: t('更新后') };
+  const pillQuiet = updateShowPill && !!u?.latest && updatePillHidden(u.latest);
+
   const aboutG1Rows = [
     prefRow('', '版本 version update check restart relaunch 更新 重启', t('版本'),
-      `<div class="sub">${esc(versionSub)}</div>`,
+      `<div class="sub say">${esc(versionSub)}</div>`,
       `<div class="pref-val">
         <code class="val-txt">${esc(ab.version)}</code>
         ${(() => {
           const us = state.update?.state;
           if (us === 'downloading') {
             return `<button type="button" class="text soft-accent sm" disabled>${esc(formatUpdateProgress(state.update))}</button>`;
+          }
+          if (us === 'ready' && state.update?.waiting) {
+            return `<button type="button" class="text primary sm" id="aboutInstallNowBtn">${esc(t('立即重启'))}</button>
+              <button type="button" class="text action sm" id="aboutCancelWaitBtn">${esc(t('取消'))}</button>`;
           }
           if (us === 'ready') {
             return `<button type="button" class="text primary sm" id="aboutInstallUpdate">${esc(state.update.can_replace ? t('重启更新') : t('打开安装包'))}</button>`;
@@ -2377,40 +2626,107 @@ function renderSettings() {
           const checking = state.updateCheck.checking || us === 'checking';
           return `<button type="button" class="text action sm" id="aboutCheckUpdate" ${checking ? 'disabled' : ''}>${esc(checking ? t('检查中...') : t('检查'))}</button>`;
         })()}
-        ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutRestartBtn">${esc(t('仅重启'))}</button>` : ''}
+        ${!isWeb && !['ready', 'downloading', 'found', 'available'].includes(state.update?.state || '')
+          ? `<button type="button" class="text action sm app-only" id="aboutRestartBtn">${esc(t('仅重启'))}</button>`
+          : ''}
       </div>`),
+    prefRow('', '更新内容 whats new changelog release notes 版本说明', t('更新内容'),
+      `<div class="sub">${esc(t('自上次更新以来的版本说明'))}</div>`,
+      `<button type="button" class="text action sm" id="aboutWhatsNewBtn">${esc(t('打开'))}</button>`),
+    prefRow('', '何时显示更新内容 when to show whats new 更新前 更新后 不显示', t('何时显示更新内容'),
+      `<div class="sub">${esc(t('选择在更新前确认或更新后自动展示版本说明。'))}</div>`,
+      `<button type="button" class="pick-btn" id="aboutWhatsNewWhenPick" aria-haspopup="menu" aria-expanded="false">
+        <span>${esc(wnWhenLabels[wnWhen] || wnWhenLabels.before)}</span>${ICONS.chevDown}
+      </button>`),
+    prefRow('', '更新按钮 update button pill 顶栏 提示', t('更新按钮'),
+      pillQuiet
+        ? `<div class="sub say">${esc(t('已暂隐 3 天'))}</div>`
+        : `<div class="sub">${esc(t('有新版本时在顶栏显示更新按钮'))}</div>`,
+      `<div class="pref-val">
+        ${pillQuiet ? `<button type="button" class="text action sm" id="aboutShowPillAgain">${esc(t('重新显示'))}</button>` : ''}
+        ${renderSegsHTML('set-update-pill', [
+          { value: '0', label: t('关闭') },
+          { value: '1', label: t('开启') },
+        ], updateShowPill ? '1' : '0')}
+      </div>`),
+    prefRow('', '自动更新 automatic updates sha256 verify 校验', t('自动更新'),
+      `<div class="sub">${esc(t('自动在后台检查 Vane 新版本。'))}</div>
+       <div class="sub">${esc(t('每次更新均校验 GitHub Release 发布的 SHA-256 摘要，校验不通过不会安装。'))}</div>`,
+      renderSegsHTML('set-update-auto', [
+        { value: '0', label: t('关闭') },
+        { value: '1', label: t('开启') },
+      ], updateAutoOn ? '1' : '0'),
+      {
+        cls: 'update-auto-row',
+        titleHTML: `${esc(t('自动更新'))}<span class="as-tip" aria-hidden="true">${ICONS.info}</span>`,
+      }),
+    prefRow('', '检查更新间隔 update check interval 30分钟 1小时 6小时 24小时', t('检查更新间隔'),
+      `<div class="sub">${esc(updateAutoOn ? t('Vane 检查新版本的频率') : t('开启自动更新时生效'))}</div>`,
+      renderSegsHTML('set-update-interval', [
+        { value: '30', label: t('30 分钟') },
+        { value: '60', label: t('1 小时') },
+        { value: '360', label: t('6 小时') },
+        { value: '1440', label: t('24 小时') },
+      ], String(c.update_interval_min || 360)),
+      { cls: updateAutoOn ? '' : 'off' }),
+    prefRow('', '自动下载更新 download updates automatically 流量', t('自动下载更新'),
+      `<div class="sub">${esc(updateAutoDL
+        ? t('发现新版本后自动在后台下载并校验，仅在重启时切换。按流量计费网络建议关闭。')
+        : t('仅显示新版本与文件大小，点击下载按钮后才开始下载。'))}</div>`,
+      renderSegsHTML('set-update-auto-dl', [
+        { value: '0', label: t('关闭') },
+        { value: '1', label: t('开启') },
+      ], updateAutoDL ? '1' : '0')),
+    prefRow('', '自动重启更新 restart automatically idle 空闲', t('自动重启更新'),
+      `<div class="sub">${esc(updateAutoOn ? t('下载完成后，在代理连接空闲且未操作窗口时自动重启完成更新') : t('开启自动更新时生效'))}</div>`,
+      renderSegsHTML('set-update-auto-restart', [
+        { value: '0', label: t('关闭') },
+        { value: '1', label: t('开启') },
+      ], c.update_auto_restart ? '1' : '0'),
+      { cls: updateAutoOn ? '' : 'off' }),
   ];
 
-  // About Group 2: Paths, runtime diagnostics & links
+  // About Group 2: Paths, runtime diagnostics, links & uninstall
   const aboutG2Rows = [
-    prefRow('', '配置目录 config folder path directory 配置 路径', t('配置目录'), '',
+    prefRow('', '配置目录 config folder path directory 配置 路径', t('配置目录'),
+      `<div class="sub">${esc(t('连接配置、分流规则与这些设置'))}</div>`,
       `<div class="pref-val">
         <code class="val-txt" title="${esc(ab.config_dir || ab.config_dir_display)}">${esc(ab.config_dir_display)}</code>
         <button type="button" class="icon" id="aboutCopyDir" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
         ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutOpenDir">${esc(t('打开'))}</button>` : ''}
       </div>`),
-    prefRow('', '日志 logs diagnostic 日志', t('日志'), '',
-      `<div class="pref-val">
-        <span class="val-txt">${esc(t('已记录 {n} 条', { n: ab.log_count }))}</span>
-        <button type="button" class="text action sm" id="aboutViewLogs">${esc(t('查看'))}</button>
-        <button type="button" class="text action sm" id="aboutCopyLogs">${esc(t('复制'))}</button>
-      </div>`),
+    prefRow('', '日志 logs diagnostic app.log 日志 文件', t('日志'),
+      `<div class="sub">${esc(t('Vane 运行与排障日志，反馈问题时可附上'))}</div>`,
+      ab.log_path
+        ? `<div class="pref-val">
+            <code class="val-txt" title="${esc(ab.log_path)}">${esc(ab.log_path_display || ab.log_path)}</code>
+            <button type="button" class="icon" id="aboutCopyLogPath" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
+            ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutOpenLogDir">${esc(t('打开'))}</button>` : ''}
+          </div>`
+        : `<div class="pref-val">
+            <span class="val-txt">${esc(t('已记录 {n} 条', { n: ab.log_count }))}</span>
+            <button type="button" class="text action sm" id="aboutViewLogs">${esc(t('查看'))}</button>
+            <button type="button" class="text action sm" id="aboutCopyLogs">${esc(t('复制'))}</button>
+          </div>`),
     prefRow('', '内存占用 memory usage rss 内存', t('内存占用'), '',
       `<div class="pref-val">
         <code class="val-txt" id="aboutMemVal">${esc(memText)}</code>
         <button type="button" class="text action sm" id="aboutRefreshMem">${esc(t('刷新'))}</button>
       </div>`),
-    prefRow('', '本地代理地址 proxy address gateway 地址 端口', t('本地代理地址'), '',
+    prefRow('', '本地代理地址 proxy address gateway 地址 端口', t('本地代理地址'),
+      `<div class="sub">${esc(t('供终端或上游代理工具接入的地址'))}</div>`,
       `<div class="pref-val">
         <code class="val-txt">${esc(proxyURL)}</code>
         <button type="button" class="icon" id="aboutCopyProxy" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
       </div>`),
-    prefRow('', '项目主页 website github repo 源码 官网', t('项目主页'), '',
+    prefRow('', '项目主页 website github repo 源码 官网', t('项目主页'),
+      `<div class="sub">${esc(t('下载、文档与更新说明'))}</div>`,
       `<div class="pref-val">
         <span class="val-txt">github.com/vvard3n/Vane</span>
         <button type="button" class="text action sm" id="aboutOpenRepo">${esc(t('打开'))}</button>
       </div>`),
-    prefRow('', '开源许可 license open source mit 协议', t('开源许可'), '',
+    prefRow('', '开源许可 license open source mit 协议', t('开源许可'),
+      `<div class="sub">${esc(t('Vane 所用代码和组件的许可声明'))}</div>`,
       `<div class="pref-val">
         <span class="val-txt">${esc(ab.license || 'MIT')}</span>
         <button type="button" class="text action sm" id="aboutOpenLicense">${esc(t('查看'))}</button>
@@ -2420,6 +2736,9 @@ function renderSettings() {
     !isWeb ? prefRow('', '退出 vane quit exit 关闭 退出', t('退出 Vane'),
       `<div class="sub">${esc(t('关闭当前应用并停止本地混合代理，同时还原已接管的系统代理。'))}</div>`,
       `<button type="button" class="text danger sm app-only" id="setQuitBtn">${ICONS.power}<span>${esc(t('退出'))}</span></button>`, { cls: 'app-only' }) : '',
+    !isWeb ? prefRow('', '卸载 vane uninstall remove 卸载 清理', t('卸载 Vane'),
+      `<div class="sub">${esc(t('断开隧道并还原系统代理、移除开机自启，退出后清理配置、日志与缓存文件'))}</div>`,
+      `<button type="button" class="text danger sm app-only" id="setUninstallBtn">${esc(t('卸载…'))}</button>`, { cls: 'app-only' }) : '',
   ].filter(Boolean);
 
   const generalHTML = `
@@ -2506,6 +2825,11 @@ function renderSettings() {
     'set-dock': (v) => { state.config.show_in_dock = v; saveConfig(state.config, { notice: '' }); },
     'set-lightweight': (v) => { state.config.lightweight_mode = v === '1'; saveConfig(state.config, { notice: '' }); },
     'set-verbose': (v) => { state.config.verbose_log = v === '1'; saveConfig(state.config, { notice: '' }); },
+    'set-update-pill': (v) => { state.config.update_show_pill = v === '1'; saveConfig(state.config, { notice: '' }).then(renderUpdateBadge); },
+    'set-update-auto': (v) => { state.config.update_auto = v === '1'; saveConfig(state.config, { notice: '' }); },
+    'set-update-interval': (v) => { state.config.update_interval_min = Number(v); saveConfig(state.config, { notice: '' }); },
+    'set-update-auto-dl': (v) => { state.config.update_auto_download = v === '1'; saveConfig(state.config, { notice: '' }); },
+    'set-update-auto-restart': (v) => { state.config.update_auto_restart = v === '1'; saveConfig(state.config, { notice: '' }); },
     'set-autostart': async (v) => {
       if (state.autostart.busy) return;
       state.autostart.busy = true;
@@ -2625,14 +2949,48 @@ function renderSettings() {
 
   root.querySelector('#aboutDownloadBtn')?.addEventListener('click', () => {
     if (state.update && (state.update.state === 'found' || state.update.state === 'available' || state.update.retry)) {
-      openUpdateModal(state.update);
+      openUpdateWithNotes(state.update);
     } else {
       api('POST', '/api/ui/open-url', { target: 'releases' }).catch(() => {});
     }
   });
 
   root.querySelector('#aboutInstallUpdate')?.addEventListener('click', () => {
-    if (state.update?.state === 'ready') triggerInstallUpdate(state.update);
+    if (state.update?.state === 'ready') openUpdateWithNotes(state.update);
+  });
+
+  root.querySelector('#aboutInstallNowBtn')?.addEventListener('click', () => {
+    if (state.update?.state === 'ready') triggerInstallUpdate(state.update, 'now');
+  });
+
+  root.querySelector('#aboutCancelWaitBtn')?.addEventListener('click', async () => {
+    try {
+      await api('POST', '/api/ui/update/install', { when: 'cancel' });
+      refreshUpdate();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  root.querySelector('#aboutWhatsNewBtn')?.addEventListener('click', (e) => {
+    openWhatsNewFromSettings(e.currentTarget);
+  });
+
+  root.querySelector('#aboutWhatsNewWhenPick')?.addEventListener('click', (e) => {
+    const items = [
+      { value: 'off', label: t('不显示') },
+      { value: 'before', label: t('更新前') },
+      { value: 'after', label: t('更新后') },
+    ];
+    openMenu(e.currentTarget, items, wnWhen, (val) => {
+      if (val === wnWhen) return;
+      state.config.whats_new_when = val;
+      saveConfig(state.config, { notice: '' });
+    });
+  });
+
+  root.querySelector('#aboutShowPillAgain')?.addEventListener('click', () => {
+    skipUpdateVersion('');
   });
 
   root.querySelector('#aboutRestartBtn')?.addEventListener('click', async () => {
@@ -2652,6 +3010,16 @@ function renderSettings() {
 
   root.querySelector('#aboutOpenDir')?.addEventListener('click', () => {
     api('POST', '/api/ui/open-path', { target: 'config_dir' }).catch((err) => showToast(err.message, 'err'));
+  });
+
+  root.querySelector('#aboutCopyLogPath')?.addEventListener('click', async () => {
+    if (await copyText(ab.log_path || ab.log_path_display)) {
+      showToast(t('已复制日志路径'), 'ok');
+    }
+  });
+
+  root.querySelector('#aboutOpenLogDir')?.addEventListener('click', () => {
+    api('POST', '/api/ui/open-path', { target: 'log_dir' }).catch((err) => showToast(err.message, 'err'));
   });
 
   root.querySelector('#aboutViewLogs')?.addEventListener('click', () => navigate('logs'));
@@ -2687,6 +3055,8 @@ function renderSettings() {
   root.querySelector('#aboutOpenLicense')?.addEventListener('click', openLicenseModal);
 
   root.querySelector('#setQuitBtn')?.addEventListener('click', () => api('POST', '/api/ui/quit'));
+  root.querySelector('#setUninstallBtn')?.addEventListener('click', (e) => uninstallVane(e.currentTarget));
+  initAboutHoverHints();
 }
 
 // ---- Tray Quick Panel View (body.panel) ----
@@ -4189,7 +4559,7 @@ async function waitForNewRun(prevRunID) {
   }
 }
 
-async function triggerInstallUpdate(u) {
+async function triggerInstallUpdate(u, when = '') {
   const prevRunID = u?.run_id || '';
   const isWeb = state.meta.mode === 'web';
   try {
@@ -4198,7 +4568,7 @@ async function triggerInstallUpdate(u) {
       'ok',
       3500
     );
-    await api('POST', '/api/ui/update/install');
+    await api('POST', '/api/ui/update/install', when ? { when } : {});
     if (u?.can_replace && isWeb) {
       showToast(t('正在重启并等待新版本上线...'), 'ok', 6000);
       waitForNewRun(prevRunID);
@@ -4286,10 +4656,12 @@ function renderUpdateBadge() {
 
   const u = state.update;
   const st = u?.state;
+  const pillEnabled = state.config?.update_show_pill !== false;
   const active =
     st === 'downloading' ||
-    st === 'ready' ||
-    (!!u &&
+    (st === 'ready' && (u?.waiting || pillEnabled)) ||
+    (pillEnabled &&
+      !!u &&
       !updatePillHidden(u.latest) &&
       (st === 'found' || st === 'available' || (st === 'error' && !!u.retry)));
 
@@ -4321,12 +4693,19 @@ function renderUpdateBadge() {
     return;
   }
 
+  if (st === 'ready' && u.waiting) {
+    label.textContent = t('等待更新');
+    btn.title = t('已下载 {v}，点击立即重启更新', { v: u.latest });
+    btn.onclick = () => triggerInstallUpdate(u, 'now');
+    return;
+  }
+
   if (st === 'ready') {
     label.textContent = u.can_replace ? t('重启更新') : t('打开安装包');
     btn.title = u.can_replace
       ? t('下载已完成，点击重启以完成更新至 {v}', { v: u.latest })
       : t('安装包已校验完成，点击打开以完成更新。');
-    btn.onclick = () => openUpdateModal(u);
+    btn.onclick = () => openUpdateWithNotes(u);
     return;
   }
 
@@ -4341,7 +4720,7 @@ function renderUpdateBadge() {
   btn.title = u.can_replace
     ? t('发现新版本 {v}，点击下载并更新', { v: u.latest })
     : t('发现新版本 {v}，点击打开更新详情', { v: u.latest });
-  btn.onclick = () => openUpdateModal(u);
+  btn.onclick = () => openUpdateWithNotes(u);
 }
 
 // ---- Bootstrap ----
@@ -4375,6 +4754,38 @@ async function boot() {
     refreshUpdate();
     clearInterval(updateBgTimer);
     updateBgTimer = setInterval(refreshUpdate, 5 * 60 * 1000);
+
+    // Report window activity (throttled to 20s) so auto-restart avoids interrupting edits.
+    let lastUsePing = 0;
+    const pingUse = () => {
+      const now = Date.now();
+      if (now - lastUsePing < 20000) return;
+      lastUsePing = now;
+      const modalOpen = !document.getElementById('modal')?.hidden;
+      api('POST', '/api/ui/update/using', { open: modalOpen }).catch(() => {});
+    };
+    for (const ev of ['pointerdown', 'keydown', 'wheel']) {
+      window.addEventListener(ev, pingUse, { passive: true });
+    }
+
+    // Auto-show release notes after an upgrade when configured.
+    api('GET', '/api/ui/whatsnew')
+      .then((wn) => {
+        if (wn?.show && wn.releases?.length) {
+          api('POST', '/api/ui/whatsnew/seen').catch(() => {});
+          if (document.getElementById('modal')?.hidden) {
+            openWhatsNewModal({
+              releases: wn.releases,
+              auto: true,
+              current: wn.current || state.meta.version,
+              url: wn.url || '',
+              isWeb: state.meta.mode === 'web',
+              onTodayChange: (on) => api('POST', '/api/ui/whatsnew/today', { on }).catch(() => {}),
+            });
+          }
+        }
+      })
+      .catch(() => {});
   } else {
     renderPanel();
   }

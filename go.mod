@@ -8,6 +8,7 @@ require (
 	github.com/n0madic/go-ipsec v0.0.0-20261003044543-96f638aa680f
 	github.com/n0madic/go-tun2net v0.0.0-20260607101155-baecdf85b64d
 	github.com/wailsapp/wails/v3 v3.0.0-beta.24
+	golang.org/x/sys v0.46.0
 )
 
 require (
@@ -20,7 +21,6 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	golang.org/x/crypto v0.53.0 // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
-	golang.org/x/sys v0.46.0 // indirect
 	golang.org/x/text v0.39.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	gvisor.dev/gvisor v0.0.0-20260603223238-3694902083d5 // indirect

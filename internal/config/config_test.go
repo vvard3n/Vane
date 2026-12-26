@@ -100,17 +100,122 @@ func TestRoutingModeGlobalAndTrayRateMode(t *testing.T) {
 }
 
 func TestDefaultConfigPath(t *testing.T) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatalf("os.UserConfigDir: %v", err)
-	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
 	got, err := DefaultConfigPath()
 	if err != nil {
 		t.Fatalf("DefaultConfigPath: %v", err)
 	}
-	want := filepath.Join(dir, "Vane", "config.json")
+	want := filepath.Join(home, ".config", "vane", "config.json")
 	if got != want {
 		t.Fatalf("DefaultConfigPath() = %q, want %q", got, want)
+	}
+
+	xdg := filepath.Join(t.TempDir(), "custom-xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	got, err = DefaultConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultConfigPath with XDG_CONFIG_HOME: %v", err)
+	}
+	want = filepath.Join(xdg, "vane", "config.json")
+	if got != want {
+		t.Fatalf("DefaultConfigPath() with XDG_CONFIG_HOME = %q, want %q", got, want)
+	}
+}
+
+func TestMigrateLegacyConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	legacyDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir: %v", err)
+	}
+	legacyVane := filepath.Join(legacyDir, "Vane")
+	if err := os.MkdirAll(filepath.Join(legacyVane, "rulesets"), 0o700); err != nil {
+		t.Fatalf("mkdir legacy: %v", err)
+	}
+	legacyData := []byte(`{"server":"legacy.example.com","listen_addr":"127.0.0.1:10808"}`)
+	if err := os.WriteFile(filepath.Join(legacyVane, "config.json"), legacyData, 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyVane, "rulesets", "test.list"), []byte("DOMAIN,a.com\n"), 0o600); err != nil {
+		t.Fatalf("write legacy ruleset: %v", err)
+	}
+
+	newPath := filepath.Join(home, ".config", "vane", "config.json")
+	from, migrated, err := MigrateLegacyConfig(newPath)
+	if err != nil {
+		t.Fatalf("MigrateLegacyConfig: %v", err)
+	}
+	if !migrated || from != legacyVane {
+		t.Fatalf("expected migrated=true from=%q, got migrated=%v from=%q", legacyVane, migrated, from)
+	}
+	gotData, err := os.ReadFile(newPath)
+	if err != nil || string(gotData) != string(legacyData) {
+		t.Fatalf("migrated config mismatch: err=%v data=%q", err, string(gotData))
+	}
+	if rs, err := os.ReadFile(filepath.Join(home, ".config", "vane", "rulesets", "test.list")); err != nil || string(rs) != "DOMAIN,a.com\n" {
+		t.Fatalf("migrated ruleset mismatch: err=%v data=%q", err, string(rs))
+	}
+	// Legacy file must remain intact.
+	if _, err := os.Stat(filepath.Join(legacyVane, "config.json")); err != nil {
+		t.Fatalf("expected legacy config preserved, got %v", err)
+	}
+
+	// Second call skips because target already exists.
+	_, migrated2, err := MigrateLegacyConfig(newPath)
+	if err != nil || migrated2 {
+		t.Fatalf("expected second migration skipped, got migrated=%v err=%v", migrated2, err)
+	}
+}
+
+func TestUpdatePreferenceDefaultsAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"server":"vpn.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.IsUpdateAuto() || !cfg.IsUpdateAutoDownload() || !cfg.IsUpdateShowPill() || cfg.UpdateAutoRestart || cfg.EffectiveUpdateInterval() != 360 || cfg.EffectiveWhatsNewWhen() != WhatsNewBefore {
+		t.Fatalf("unexpected update defaults: auto=%v dl=%v pill=%v restart=%v interval=%d wn=%q",
+			cfg.IsUpdateAuto(), cfg.IsUpdateAutoDownload(), cfg.IsUpdateShowPill(), cfg.UpdateAutoRestart, cfg.EffectiveUpdateInterval(), cfg.EffectiveWhatsNewWhen())
+	}
+
+	f := false
+	cfg.UpdateAuto = &f
+	cfg.UpdateAutoDownload = &f
+	cfg.UpdateShowPill = &f
+	cfg.UpdateAutoRestart = true
+	cfg.UpdateIntervalMin = 30
+	cfg.WhatsNewWhen = WhatsNewAfter
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load round-trip: %v", err)
+	}
+	if loaded.IsUpdateAuto() || loaded.IsUpdateAutoDownload() || loaded.IsUpdateShowPill() || !loaded.UpdateAutoRestart || loaded.EffectiveUpdateInterval() != 30 || loaded.EffectiveWhatsNewWhen() != WhatsNewAfter {
+		t.Fatalf("round-trip mismatch: auto=%v dl=%v pill=%v restart=%v interval=%d wn=%q",
+			loaded.IsUpdateAuto(), loaded.IsUpdateAutoDownload(), loaded.IsUpdateShowPill(), loaded.UpdateAutoRestart, loaded.EffectiveUpdateInterval(), loaded.EffectiveWhatsNewWhen())
+	}
+
+	// Invalid values normalize to defaults.
+	loaded.UpdateIntervalMin = 99
+	loaded.WhatsNewWhen = "invalid"
+	loaded.Normalize()
+	if loaded.EffectiveUpdateInterval() != 360 || loaded.EffectiveWhatsNewWhen() != WhatsNewBefore {
+		t.Fatalf("expected invalid update prefs normalized, got interval=%d wn=%q", loaded.EffectiveUpdateInterval(), loaded.EffectiveWhatsNewWhen())
 	}
 }
 

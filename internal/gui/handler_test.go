@@ -48,6 +48,7 @@ func (s *stubHost) QuitImmediate() {
 }
 func (s *stubHost) Restart()             {}
 func (s *stubHost) OpenConfigDir() error { return nil }
+func (s *stubHost) OpenLogDir() error    { return nil }
 func (s *stubHost) OpenURL(string) error { return nil }
 
 func TestHandlerServesEmbeddedUIAndSyncsPrefs(t *testing.T) {
@@ -187,7 +188,7 @@ func TestNewUIEndpointsAndValidation(t *testing.T) {
 	// About & memory endpoints
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ui/about", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"memory_bytes"`) || !strings.Contains(rec.Body.String(), `"config_dir_display"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"memory_bytes"`) || !strings.Contains(rec.Body.String(), `"config_dir_display"`) || !strings.Contains(rec.Body.String(), `"log_path_display"`) {
 		t.Fatalf("GET /api/ui/about unexpected: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
@@ -211,6 +212,16 @@ func TestNewUIEndpointsAndValidation(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-path", bytes.NewBufferString(`{"target":"config_dir"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for config_dir, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-path", bytes.NewBufferString(`{"target":"log_dir"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for log_dir, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-url", bytes.NewBufferString(`{"target":"https://github.com/vvard3n/Vane/issues/42"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for issues URL, got %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/open-url", bytes.NewBufferString(`{"target":"repo"}`)))

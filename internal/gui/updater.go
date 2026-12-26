@@ -11,17 +11,30 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"vane/internal/config"
 	"vane/internal/sysinfo"
 	"vane/internal/update"
 )
 
 const (
 	updateInitialDelay = 8 * time.Second
-	updateCheckEvery   = 6 * time.Hour
+	updateTickEvery    = 1 * time.Minute
+	updateFetchEvery   = 24 * time.Hour
+	updateRetryAfter   = 30 * time.Minute
+	updateFreshAfter   = 5 * time.Minute
 	updateSkipDuration = 72 * time.Hour
 	speedWindow        = 3 * time.Second
+)
+
+var (
+	idleSettle = 10 * time.Second
+	waitMost   = time.Hour
+	waitTick   = time.Second
+	usingFor   = 2 * time.Minute
+	openFor    = 15 * time.Minute
 )
 
 type speedSample struct {
@@ -31,33 +44,43 @@ type speedSample struct {
 
 // updateStatus is the JSON payload returned by /api/ui/update and /api/ui/check-update.
 type updateStatus struct {
-	State      string `json:"state"`
-	Current    string `json:"current"`
-	Latest     string `json:"latest,omitempty"`
-	Notes      string `json:"notes,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Size       int64  `json:"size,omitempty"`
-	Done       int64  `json:"done,omitempty"`
-	Total      int64  `json:"total,omitempty"`
-	Speed      int64  `json:"speed,omitempty"`
-	Step       string `json:"step,omitempty"`
-	CanReplace bool   `json:"can_replace"`
-	CanOpenPkg bool   `json:"can_open_pkg,omitempty"`
-	Stuck      string `json:"stuck,omitempty"`
-	StuckDir   string `json:"stuck_dir,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Retry      bool   `json:"retry,omitempty"`
-	RunID      string `json:"run_id"`
-	HasUpdate  bool   `json:"has_update"`
-	Status     string `json:"status"` // legacy compatibility: up_to_date | update_available | no_release | ""
+	State       string `json:"state"`
+	Current     string `json:"current"`
+	Latest      string `json:"latest,omitempty"`
+	Notes       string `json:"notes,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	Done        int64  `json:"done,omitempty"`
+	Total       int64  `json:"total,omitempty"`
+	Speed       int64  `json:"speed,omitempty"`
+	Step        string `json:"step,omitempty"`
+	CanReplace  bool   `json:"can_replace"`
+	CanOpenPkg  bool   `json:"can_open_pkg,omitempty"`
+	Stuck       string `json:"stuck,omitempty"`
+	StuckDir    string `json:"stuck_dir,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Retry       bool   `json:"retry,omitempty"`
+	RunID       string `json:"run_id"`
+	HasUpdate   bool   `json:"has_update"`
+	Status      string `json:"status"` // legacy compatibility: up_to_date | update_available | no_release | ""
+	Quiet       bool   `json:"quiet,omitempty"`
+	Waiting     bool   `json:"waiting,omitempty"`
+	Using       bool   `json:"using,omitempty"`
+	ActiveConns int64  `json:"active_conns,omitempty"`
+	GaveUp      bool   `json:"gave_up,omitempty"`
+	AutoOff     bool   `json:"auto_off,omitempty"`
 }
 
 // appUpdater coordinates background release checks, downloads, SHA256 verification,
 // and platform-specific replacement without ever holding its mutex during I/O.
 type appUpdater struct {
-	version string
-	target  update.Target
-	runID   string
+	version       string
+	target        update.Target
+	runID         string
+	cfgDir        string
+	cfgFn         func() config.Config
+	busyFn        func() (int64, time.Time)
+	autoRestartFn func() bool
 
 	mu          sync.Mutex
 	state       string // idle | checking | latest | found | downloading | ready | available | no_release | error
@@ -74,19 +97,73 @@ type appUpdater struct {
 	checking    bool
 	downloading bool
 	dlCancel    context.CancelFunc
+	lastAsked   time.Time
+	lastFetched time.Time
+
+	waiting   bool
+	waitFrom  time.Time
+	waitGen   int
+	waitAsked bool
+	waitNow   bool
+	gaveUp    bool
+	autoSkip  string
+	whenIdle  func() bool
+
+	usedAt   atomic.Int64
+	usedOpen atomic.Bool
 
 	loopOnce sync.Once
 	stopCh   chan struct{}
 }
 
 func newAppUpdater(version string) *appUpdater {
-	return &appUpdater{
-		version: version,
-		target:  update.DetectTarget(),
-		runID:   strconv.FormatInt(time.Now().UnixNano(), 36),
-		state:   "idle",
-		stopCh:  make(chan struct{}),
+	return newAppUpdaterWith(version, nil, nil, nil)
+}
+
+func newAppUpdaterWith(
+	version string,
+	cfgFn func() config.Config,
+	busyFn func() (int64, time.Time),
+	autoRestartFn func() bool,
+) *appUpdater {
+	if cfgFn == nil {
+		cfgFn = config.DefaultConfig
 	}
+	return &appUpdater{
+		version:       version,
+		target:        update.DetectTarget(),
+		runID:         strconv.FormatInt(time.Now().UnixNano(), 36),
+		cfgFn:         cfgFn,
+		busyFn:        busyFn,
+		autoRestartFn: autoRestartFn,
+		state:         "idle",
+		stopCh:        make(chan struct{}),
+	}
+}
+
+func (u *appUpdater) SetConfigDir(dir string) {
+	u.mu.Lock()
+	u.cfgDir = dir
+	u.mu.Unlock()
+}
+
+// NoteUse records user pointer/keyboard activity in a non-panel window so
+// automatic restarts do not interrupt active form editing.
+func (u *appUpdater) NoteUse(open bool) {
+	u.usedOpen.Store(open)
+	u.usedAt.Store(time.Now().UnixNano())
+}
+
+func (u *appUpdater) inUseAt(now time.Time) bool {
+	at := u.usedAt.Load()
+	if at == 0 {
+		return false
+	}
+	limit := usingFor
+	if u.usedOpen.Load() {
+		limit = openFor
+	}
+	return now.Sub(time.Unix(0, at)) < limit
 }
 
 // Start begins periodic background update checks (initial delay 8s, then every 6h).
@@ -116,16 +193,97 @@ func (u *appUpdater) loop() {
 	timer := time.NewTimer(updateInitialDelay)
 	defer timer.Stop()
 
+	select {
+	case <-u.stopCh:
+		return
+	case <-timer.C:
+	}
+
+	u.tick(time.Now())
+
+	ticker := time.NewTicker(updateTickEvery)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-u.stopCh:
 			return
-		case <-timer.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			_, _ = u.Check(ctx, false)
-			cancel()
-			timer.Reset(updateCheckEvery)
+		case now := <-ticker.C:
+			u.tick(now)
 		}
+	}
+}
+
+func (u *appUpdater) tick(now time.Time) {
+	cfg := u.cfgFn()
+	if !cfg.IsUpdateAuto() {
+		return
+	}
+
+	interval := time.Duration(cfg.EffectiveUpdateInterval()) * time.Minute
+	u.mu.Lock()
+	lastAsked := u.lastAsked
+	lastFetched := u.lastFetched
+	st := u.state
+	retry := u.retry
+	checking := u.checking
+	downloading := u.downloading
+	canAutoDL := cfg.IsUpdateAutoDownload() && u.target.CanReplace && u.hasAsset && u.asset.SHA256 != ""
+	u.mu.Unlock()
+
+	if !checking && !downloading && (lastAsked.IsZero() || now.Sub(lastAsked) >= interval) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		_, _ = u.Check(ctx, false)
+		cancel()
+	}
+
+	u.mu.Lock()
+	st = u.state
+	retry = u.retry
+	lastAsked = u.lastAsked
+	lastFetched = u.lastFetched
+	downloading = u.downloading
+	canAutoDL = cfg.IsUpdateAutoDownload() && u.target.CanReplace && u.hasAsset && u.asset.SHA256 != ""
+	latestTag := ""
+	if u.rel != nil {
+		latestTag = u.rel.Tag
+	}
+	waiting := u.waiting
+	skip := u.autoSkip
+	autoRestartFn := u.autoRestartFn
+	u.mu.Unlock()
+
+	if !downloading && canAutoDL {
+		switch {
+		case st == "found" && (lastFetched.IsZero() || now.Sub(lastFetched) >= updateFetchEvery):
+			_, _ = u.StartDownload()
+		case st == "error" && retry && now.Sub(lastAsked) >= updateRetryAfter:
+			_, _ = u.StartDownload()
+		}
+	}
+
+	if st == "ready" && cfg.UpdateAutoRestart && u.target.CanReplace && autoRestartFn != nil && !waiting && latestTag != "" && latestTag != skip {
+		u.waitIdle(autoRestartFn, false)
+	}
+}
+
+// RefreshIfStale triggers a background refresh when the cached "latest" status
+// is older than updateFreshAfter and automatic updates are enabled.
+func (u *appUpdater) RefreshIfStale() {
+	cfg := u.cfgFn()
+	if !cfg.IsUpdateAuto() {
+		return
+	}
+	u.mu.Lock()
+	stale := u.state == "latest" && !u.lastAsked.IsZero() && time.Since(u.lastAsked) >= updateFreshAfter
+	checking := u.checking
+	downloading := u.downloading
+	u.mu.Unlock()
+	if stale && !checking && !downloading {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, _ = u.Check(ctx, false)
+		}()
 	}
 }
 
@@ -137,19 +295,29 @@ func (u *appUpdater) Snapshot() updateStatus {
 }
 
 func (u *appUpdater) snapshotLocked() updateStatus {
+	cfg := u.cfgFn()
+	var activeConns int64
+	if u.busyFn != nil {
+		activeConns, _ = u.busyFn()
+	}
 	out := updateStatus{
-		State:      u.state,
-		Current:    u.version,
-		CanReplace: u.target.CanReplace,
-		Stuck:      u.target.Stuck,
-		StuckDir:   u.target.StuckDir,
-		Error:      u.errMsg,
-		Retry:      u.retry,
-		RunID:      u.runID,
-		Done:       u.done,
-		Total:      u.total,
-		Step:       u.step,
-		Speed:      u.calcSpeedLocked(),
+		State:       u.state,
+		Current:     u.version,
+		CanReplace:  u.target.CanReplace,
+		Stuck:       u.target.Stuck,
+		StuckDir:    u.target.StuckDir,
+		Error:       u.errMsg,
+		Retry:       u.retry,
+		RunID:       u.runID,
+		Done:        u.done,
+		Total:       u.total,
+		Step:        u.step,
+		Speed:       u.calcSpeedLocked(),
+		Waiting:     u.waiting,
+		Using:       u.waiting && !u.waitAsked && u.inUseAt(time.Now()),
+		ActiveConns: activeConns,
+		GaveUp:      u.gaveUp && !u.waiting,
+		AutoOff:     !cfg.IsUpdateAuto(),
 	}
 	if u.rel != nil {
 		out.Latest = u.rel.Tag
@@ -164,6 +332,9 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 	}
 	if u.hasAsset && strings.HasSuffix(strings.ToLower(u.asset.Name), ".dmg") && !u.target.CanReplace && runtime.GOOS == "darwin" {
 		out.CanOpenPkg = true
+	}
+	if out.Latest != "" && (!cfg.IsUpdateShowPill() || isSkipActive(cfg, out.Latest)) {
+		out.Quiet = true
 	}
 
 	switch u.state {
@@ -181,6 +352,14 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 		}
 	}
 	return out
+}
+
+func isSkipActive(cfg config.Config, ver string) bool {
+	if cfg.UpdateSkipVersion == "" || cfg.UpdateSkipVersion != ver || cfg.UpdateSkipUntil == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, cfg.UpdateSkipUntil)
+	return err == nil && time.Now().Before(exp)
 }
 
 func (u *appUpdater) calcSpeedLocked() int64 {
@@ -240,8 +419,8 @@ func (u *appUpdater) Check(ctx context.Context, manual bool) (updateStatus, erro
 	}
 
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	u.checking = false
+	u.lastAsked = time.Now()
 
 	if err != nil {
 		if errors.Is(err, update.ErrNoRelease) {
@@ -251,7 +430,9 @@ func (u *appUpdater) Check(ctx context.Context, manual bool) (updateStatus, erro
 			u.state = "no_release"
 			u.errMsg = ""
 			u.retry = false
-			return u.snapshotLocked(), nil
+			snap := u.snapshotLocked()
+			u.mu.Unlock()
+			return snap, nil
 		}
 		if manual {
 			u.state = "error"
@@ -260,7 +441,9 @@ func (u *appUpdater) Check(ctx context.Context, manual bool) (updateStatus, erro
 		} else {
 			u.state = prevState
 		}
-		return u.snapshotLocked(), err
+		snap := u.snapshotLocked()
+		u.mu.Unlock()
+		return snap, err
 	}
 
 	u.rel = rel
@@ -270,16 +453,26 @@ func (u *appUpdater) Check(ctx context.Context, manual bool) (updateStatus, erro
 	u.asset = asset
 	u.hasAsset = ok
 
+	shouldAutoDL := false
 	if isNewerRelease(rel.Tag, u.version) {
 		if u.target.CanReplace && ok && asset.SHA256 != "" {
 			u.state = "found"
+			shouldAutoDL = manual && u.cfgFn().IsUpdateAutoDownload()
 		} else {
 			u.state = "available"
 		}
 	} else {
 		u.state = "latest"
 	}
-	return u.snapshotLocked(), nil
+	snap := u.snapshotLocked()
+	u.mu.Unlock()
+
+	if shouldAutoDL {
+		if dlSnap, dlErr := u.StartDownload(); dlErr == nil {
+			return dlSnap, nil
+		}
+	}
+	return snap, nil
 }
 
 // StartDownload launches an asynchronous download + checksum verification + staging job.
@@ -359,6 +552,7 @@ func (u *appUpdater) StartDownload() (updateStatus, error) {
 		}
 		u.stagedPath = staged
 		u.state = "ready"
+		u.lastFetched = time.Now()
 		u.done = u.total
 		u.step = ""
 		u.samples = nil
@@ -372,6 +566,18 @@ func (u *appUpdater) StartDownload() (updateStatus, error) {
 // Install applies a staged update and requests immediate exit/relaunch, or opens
 // the verified installer package on macOS when in-place replacement is unavailable.
 func (u *appUpdater) Install(host Host, showWindow bool) error {
+	return u.InstallWhen(host, showWindow, "")
+}
+
+// InstallWhen handles "cancel" (aborts a pending idle wait), "now" (applies
+// immediately), or default installation.
+func (u *appUpdater) InstallWhen(host Host, showWindow bool, when string) error {
+	if when == "cancel" {
+		u.callOff()
+		return nil
+	}
+	u.cancelWait()
+
 	u.mu.Lock()
 	if u.state != "ready" || u.stagedPath == "" {
 		u.mu.Unlock()
@@ -379,12 +585,21 @@ func (u *appUpdater) Install(host Host, showWindow bool) error {
 	}
 	staged := u.stagedPath
 	target := u.target
+	cfgDir := u.cfgDir
+	latestVer := ""
+	if u.rel != nil {
+		latestVer = u.rel.Version
+	}
 	u.mu.Unlock()
 
 	if !target.CanReplace {
 		return sysinfo.OpenPath(staged)
 	}
+	markUpdatedInApp(cfgDir, latestVer)
 	if err := update.ApplyAndRelaunch(staged, target, showWindow); err != nil {
+		if cfgDir != "" {
+			_ = os.Remove(cfgDir + "/" + updatedInAppFile)
+		}
 		u.mu.Lock()
 		u.errMsg = err.Error()
 		u.retry = false
@@ -393,6 +608,103 @@ func (u *appUpdater) Install(host Host, showWindow bool) error {
 	}
 	host.QuitImmediate()
 	return nil
+}
+
+func (u *appUpdater) waitIdle(restart func() bool, asked bool) {
+	u.mu.Lock()
+	u.whenIdle = restart
+	u.gaveUp = false
+	u.waitAsked = asked
+	u.waitNow = false
+	if u.waiting {
+		u.mu.Unlock()
+		return
+	}
+	u.waiting = true
+	u.waitFrom = time.Now()
+	u.waitGen++
+	gen := u.waitGen
+	u.mu.Unlock()
+
+	go u.waitFor(gen)
+}
+
+func (u *appUpdater) cancelWait() {
+	u.mu.Lock()
+	u.waiting = false
+	u.whenIdle = nil
+	u.waitGen++
+	u.mu.Unlock()
+}
+
+func (u *appUpdater) callOff() {
+	u.mu.Lock()
+	if u.waiting && u.rel != nil {
+		u.autoSkip = u.rel.Tag
+	}
+	u.mu.Unlock()
+	u.cancelWait()
+}
+
+func (u *appUpdater) waitFor(gen int) {
+	ticker := time.NewTicker(waitTick)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-u.stopCh:
+			return
+		case now := <-ticker.C:
+			u.mu.Lock()
+			if !u.waiting || u.waitGen != gen {
+				u.mu.Unlock()
+				return
+			}
+			if now.Sub(u.waitFrom) >= waitMost {
+				u.waiting = false
+				u.gaveUp = true
+				u.whenIdle = nil
+				u.mu.Unlock()
+				return
+			}
+			asked := u.waitAsked
+			forceNow := u.waitNow
+			st := u.state
+			fn := u.whenIdle
+			u.mu.Unlock()
+
+			if st != "ready" {
+				u.cancelWait()
+				return
+			}
+			if !forceNow {
+				if u.busyFn != nil {
+					conns, lastActive := u.busyFn()
+					if conns > 0 || (!lastActive.IsZero() && now.Sub(lastActive) < idleSettle) {
+						continue
+					}
+				}
+				if !asked && u.inUseAt(now) {
+					continue
+				}
+			}
+
+			u.mu.Lock()
+			if !u.waiting || u.waitGen != gen {
+				u.mu.Unlock()
+				return
+			}
+			fn = u.whenIdle
+			u.waiting = false
+			u.whenIdle = nil
+			u.mu.Unlock()
+
+			if fn != nil {
+				fn()
+			}
+			return
+		}
+	}
 }
 
 func fetchMockRelease(ctx context.Context, rawURL, version string) (*update.Release, error) {

@@ -1,0 +1,106 @@
+package gui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"vane/internal/config"
+	"vane/internal/tunnel"
+	"vane/internal/update"
+)
+
+func TestWhatsNewLifecycleAndSuppression(t *testing.T) {
+	origList := whatsNewListReleases
+	origToday := whatsNewToday
+	t.Cleanup(func() {
+		whatsNewListReleases = origList
+		whatsNewToday = origToday
+	})
+
+	whatsNewToday = func() string { return "2026-12-26" }
+	whatsNewListReleases = func(context.Context, string, int) ([]update.Note, error) {
+		return []update.Note{
+			{Version: "1.3.0", Tag: "v1.3.0", Notes: "## Features\n- New UI"},
+			{Version: "1.2.0", Tag: "v1.2.0", Notes: "## Bug Fixes\n- Fix leak"},
+			{Version: "1.1.0", Tag: "v1.1.0", Notes: "## Features\n- Init"},
+		}, nil
+	}
+
+	// 1. Fresh install: Show == false even if whats_new_when is "before".
+	freshDir := t.TempDir()
+	wnFresh := newWhatsNew(freshDir, "1.3.0")
+	gotFresh := wnFresh.get(context.Background(), false, config.WhatsNewBefore)
+	if gotFresh.Show {
+		t.Fatalf("fresh install must not auto-show what's new")
+	}
+
+	// 2. Upgrade from 1.1.0 -> 1.3.0 without updated-in-app: Show == true.
+	upgDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(upgDir, lastRunFile), []byte("1.1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wnUpg := newWhatsNew(upgDir, "1.3.0")
+	gotUpg := wnUpg.get(context.Background(), false, config.WhatsNewBefore)
+	if !gotUpg.Show || len(gotUpg.Releases) != 2 {
+		t.Fatalf("expected Show=true with 2 releases (1.3.0, 1.2.0), got show=%v len=%d", gotUpg.Show, len(gotUpg.Releases))
+	}
+	wnUpg.seen()
+	if wnUpg.get(context.Background(), false, config.WhatsNewBefore).Show {
+		t.Fatalf("expected Show=false after seen()")
+	}
+
+	// 3. In-app update suppresses popup on "before", but shows on "after".
+	inAppDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(inAppDir, lastRunFile), []byte("1.2.0\n"), 0o600)
+	markUpdatedInApp(inAppDir, "1.3.0")
+	wnInApp := newWhatsNew(inAppDir, "1.3.0")
+	if wnInApp.get(context.Background(), false, config.WhatsNewBefore).Show {
+		t.Fatalf("expected in-app update suppressed under WhatsNewBefore")
+	}
+	if !wnInApp.get(context.Background(), false, config.WhatsNewAfter).Show {
+		t.Fatalf("expected in-app update shown under WhatsNewAfter")
+	}
+	if wnInApp.get(context.Background(), false, config.WhatsNewOff).Show {
+		t.Fatalf("expected WhatsNewOff never shows")
+	}
+
+	// 4. HTTP endpoints: /api/ui/whatsnew/today & ?all=1&last=10.
+	cfgPath := filepath.Join(upgDir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "1.3.0")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/whatsnew/today", bytes.NewBufferString(`{"on":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ui/whatsnew/today: %d %s", rec.Code, rec.Body.String())
+	}
+	if !wnUpg.quietToday() {
+		t.Fatalf("expected quietToday == true")
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ui/whatsnew?all=1&last=10", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/ui/whatsnew?all=1&last=10: %d %s", rec.Code, rec.Body.String())
+	}
+	var res whatsNewJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode whatsnew: %v", err)
+	}
+	if len(res.Releases) != 3 {
+		t.Fatalf("expected 3 releases for last=10, got %d", len(res.Releases))
+	}
+}

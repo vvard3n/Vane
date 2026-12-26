@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"vane/internal/applog"
 	"vane/internal/config"
 	"vane/internal/netif"
 	"vane/internal/proxy"
@@ -135,7 +135,7 @@ func NewLogBuffer(maxEntries int, verbose bool) *LogBuffer {
 		entries: make([]LogEntry, 0, maxEntries),
 		max:     maxEntries,
 		level:   lvl,
-		stdout:  slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}),
+		stdout:  slog.NewTextHandler(applog.Output(), &slog.HandlerOptions{Level: lvl}),
 	}
 }
 

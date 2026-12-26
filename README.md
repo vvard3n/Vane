@@ -169,13 +169,18 @@ Keep normal internet traffic on Wi-Fi while dedicating a wired interface to the 
 2. Open Vane → **Connections**, edit your profile, and set **Outbound Interface** to your Ethernet adapter (for example `Ethernet (en0)` or `USB LAN (en7)`).
 3. Save and connect. Outer VPN UDP/TCP packets are pinned to that interface via `IP_BOUND_IF`.
 
-## Configuration
+## Configuration & Logs
 
 Vane stores profiles, rules, and UI preferences in a single JSON file with `0600` permissions (written atomically):
 
-- **macOS**: `~/Library/Application Support/Vane/config.json`
-- **Linux**: `${XDG_CONFIG_HOME:-~/.config}/Vane/config.json`
-- **Windows**: `%AppData%\Vane\config.json`
+- **macOS / Linux**: `${XDG_CONFIG_HOME:-~/.config}/vane/config.json` (automatically migrates existing configs from `~/Library/Application Support/Vane/config.json` on macOS)
+- **Windows**: `${XDG_CONFIG_HOME:-~/.config}/vane/config.json` (automatically migrates from `%AppData%\Vane\config.json`)
+
+Runtime logs are rotated at 5 MiB (`app.log` / `app.old.log`) and stored in:
+
+- **macOS**: `~/Library/Logs/vane/app.log`
+- **Windows**: `%LOCALAPPDATA%\vane\logs\app.log`
+- **Linux**: `${XDG_STATE_HOME:-~/.local/state}/vane/app.log`
 
 ## Architecture & Development
 

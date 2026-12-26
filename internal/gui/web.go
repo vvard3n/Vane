@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -45,6 +46,9 @@ func (w *webHost) Restart()       {}
 func (w *webHost) OpenConfigDir() error {
 	return errors.New("browser mode does not support opening local folders")
 }
+func (w *webHost) OpenLogDir() error {
+	return errors.New("browser mode does not support opening local folders")
+}
 func (w *webHost) OpenURL(string) error {
 	return errors.New("browser mode does not support opening system URLs")
 }
@@ -57,7 +61,16 @@ func RunWeb(mgr *tunnel.Manager, addr, version string) error {
 		addr = "127.0.0.1:10809"
 	}
 	host := &webHost{quitCh: make(chan struct{})}
-	updater := newAppUpdater(version)
+	updater := newAppUpdaterWith(
+		version,
+		mgr.Config,
+		func() (int64, time.Time) {
+			st := mgr.Status()
+			return st.Proxy.ActiveConns, time.Time{}
+		},
+		nil,
+	)
+	updater.SetConfigDir(filepath.Dir(mgr.ConfigPath()))
 	updater.Start()
 	defer updater.Stop()
 	handler := NewHandlerWithUpdater(mgr, host, version, updater)

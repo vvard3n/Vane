@@ -167,13 +167,17 @@ ALL_PROXY=socks5h://127.0.0.1:10808 curl https://git.corp.internal
 2. 在 Vane「连接」页编辑配置，将 **出口网卡** 选为你的以太网网卡（如 `Ethernet (en0)` 或 `USB LAN (en7)`）。
 3. 点击「保存并启用连接」，外层 VPN 数据包会通过 `IP_BOUND_IF` 强制经以太网发出。
 
-## 配置文件
+## 配置文件与日志
 
 Vane 将连接配置、分流规则与界面偏好保存在单个原子写入、权限为 `0600` 的 JSON 文件中：
 
-- **macOS**：`~/Library/Application Support/Vane/config.json`
-- **Linux**：`${XDG_CONFIG_HOME:-~/.config}/Vane/config.json`
-- **Windows**：`%AppData%\Vane\config.json`
+- **macOS / Linux / Windows**：`${XDG_CONFIG_HOME:-~/.config}/vane/config.json`（首次启动时自动从旧版 `~/Library/Application Support/Vane/config.json` 或 `%AppData%\Vane\config.json` 无损迁移）
+
+运行日志按 5 MiB 自动轮转落盘（`app.log` / `app.old.log`）：
+
+- **macOS**：`~/Library/Logs/vane/app.log`
+- **Windows**：`%LOCALAPPDATA%\vane\logs\app.log`
+- **Linux**：`${XDG_STATE_HOME:-~/.local/state}/vane/app.log`
 
 ## 架构与开发
 

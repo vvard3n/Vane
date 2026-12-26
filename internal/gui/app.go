@@ -15,6 +15,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"vane/internal/applog"
 	"vane/internal/autostart"
 	"vane/internal/config"
 	"vane/internal/sysinfo"
@@ -227,6 +228,22 @@ func (h *desktopHost) OpenConfigDir() error {
 	return sysinfo.OpenPath(dir)
 }
 
+func (h *desktopHost) OpenLogDir() error {
+	p := applog.Current()
+	if p == "" {
+		var err error
+		p, err = applog.Path()
+		if err != nil {
+			return err
+		}
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return sysinfo.OpenPath(dir)
+}
+
 func (h *desktopHost) OpenURL(target string) error {
 	u, err := resolveAllowedURL(target)
 	if err != nil {
@@ -423,7 +440,18 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 		h.textSize.Store(100)
 	}
 
-	updater := newAppUpdater(version)
+	updater := newAppUpdaterWith(
+		version,
+		mgr.Config,
+		func() (int64, time.Time) {
+			st := mgr.Status()
+			return st.Proxy.ActiveConns, time.Time{}
+		},
+		func() bool {
+			return true
+		},
+	)
+	updater.SetConfigDir(filepath.Dir(mgr.ConfigPath()))
 	defer updater.Stop()
 	handler := NewHandlerWithUpdater(mgr, h, version, updater)
 	initDock := shouldShowInDock(cfg, showMain, false)
@@ -470,6 +498,7 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 			return false
 		},
 		OnShutdown: func() {
+			applog.Quitting()
 			select {
 			case <-h.stopWatch:
 			default:
@@ -477,8 +506,11 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 			}
 			mgr.Shutdown()
 			if h.restartOnExit.Load() {
+				applog.Ended("restart")
 				relaunchSelf()
+				return
 			}
+			applog.Ended("quit")
 		},
 	})
 
@@ -565,6 +597,7 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 		})
 		time.AfterFunc(windowsLoadTimeout, markReady)
 		h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			applog.Running()
 			go h.updateTrayVisual()
 			if showMain {
 				go func() {
@@ -575,6 +608,7 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 		})
 	} else {
 		h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			applog.Running()
 			markReady()
 			if z != 1.0 && runtime.GOOS == "darwin" {
 				application.InvokeSync(func() {

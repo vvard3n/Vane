@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vane/internal/appdir"
 )
 
 const (
@@ -503,11 +505,15 @@ func DownloadAndStage(ctx context.Context, asset Asset, target Target, userAgent
 		userAgent = "Vane"
 	}
 
-	cacheBase, err := os.UserCacheDir()
+	cacheBase, err := appdir.CacheDir()
 	if err != nil || cacheBase == "" {
-		cacheBase = os.TempDir()
+		if uc, uerr := os.UserCacheDir(); uerr == nil && uc != "" {
+			cacheBase = filepath.Join(uc, "vane")
+		} else {
+			cacheBase = filepath.Join(os.TempDir(), "vane")
+		}
 	}
-	workDir := filepath.Join(cacheBase, "Vane", "update")
+	workDir := filepath.Join(cacheBase, "update")
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return "", fmt.Errorf("create update cache dir: %w", err)
 	}
