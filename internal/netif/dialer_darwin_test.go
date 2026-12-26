@@ -34,3 +34,16 @@ func TestListInterfacesAndBind(t *testing.T) {
 	}
 	_ = pc.Close()
 }
+
+func TestProbePlatformDirectRouteSkipsVirtualAndFakeDNS(t *testing.T) {
+	route := probePlatformDirectRoute("")
+	t.Logf("probed darwin direct route: iface=%q dns=%v", route.InterfaceName, route.DNSServers)
+	if route.InterfaceName != "" && isIgnoredVirtualInterface("darwin", route.InterfaceName) {
+		t.Fatalf("probePlatformDirectRoute selected virtual interface %q", route.InterfaceName)
+	}
+	for _, dns := range route.DNSServers {
+		if !IsUsableUpstreamDNS(dns) {
+			t.Fatalf("probePlatformDirectRoute returned unusable/fake DNS %s", dns)
+		}
+	}
+}

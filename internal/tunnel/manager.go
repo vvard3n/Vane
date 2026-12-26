@@ -233,6 +233,7 @@ type Manager struct {
 	sessions     map[string]*session
 	nextGen      uint64
 	proxySrv     *proxy.Server
+	directDialer *netif.DirectDialer
 	sysProxy     *sysproxy.Controller
 	sysProxyOpMu sync.Mutex
 	driverLookup func(protocol string) (Driver, bool)
@@ -253,6 +254,7 @@ func NewManager(configPath string, cfg config.Config) (*Manager, error) {
 		logger:       logger,
 		cfg:          cfg,
 		sessions:     make(map[string]*session),
+		directDialer: netif.NewDirectBypassDialer(),
 		sysProxy:     sysproxy.NewDefaultController(logger),
 		driverLookup: LookupDriver,
 	}
@@ -380,6 +382,7 @@ func (m *Manager) UpdateConfig(next config.Config) error {
 
 	m.mu.Lock()
 	oldListen := m.cfg.ListenAddr
+	oldDirectIF := m.cfg.DirectInterface
 	m.cfg = next
 	m.logBuf.SetVerbose(next.VerboseLog)
 	m.recompileRulesLocked()
@@ -394,6 +397,9 @@ func (m *Manager) UpdateConfig(next config.Config) error {
 
 	for _, id := range staleIDs {
 		m.closeSession(id)
+	}
+	if oldDirectIF != next.DirectInterface && m.directDialer != nil {
+		m.directDialer.InvalidateCache()
 	}
 
 	if oldListen != next.ListenAddr {
@@ -1492,13 +1498,20 @@ func (m *Manager) DialVPN(ctx context.Context, profileID, host, port string) (ne
 func (m *Manager) DialDirect(ctx context.Context, host, port string) (net.Conn, error) {
 	m.mu.RLock()
 	directIF := m.cfg.DirectInterface
+	listenAddr := m.cfg.ListenAddr
+	srv := m.proxySrv
+	dd := m.directDialer
 	m.mu.RUnlock()
 
-	d, err := netif.NewDirectDialer(directIF, 20*time.Second)
-	if err != nil {
-		return nil, err
+	if srv != nil {
+		if live := srv.Stats().ListenAddr; live != "" {
+			listenAddr = live
+		}
 	}
-	return d.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	if dd == nil {
+		dd = netif.NewDirectBypassDialer()
+	}
+	return dd.DialContext(ctx, directIF, listenAddr, host, port)
 }
 
 func formatAddr(a netip.Addr) string {

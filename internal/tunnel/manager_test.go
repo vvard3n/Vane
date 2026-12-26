@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -1095,5 +1096,71 @@ func TestConnectedRequestFailureDoesNotFallback(t *testing.T) {
 
 	if directHits.Load() != 0 {
 		t.Fatalf("expected 0 direct hits when VPN is connected and request fails, got %d", directHits.Load())
+	}
+}
+
+func TestManagerDialDirectPreventsLoopAndAllowsLocalFallback(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "fallback-ok")
+	}))
+	defer targetSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeVPNOnly
+	cfg.Profiles = []config.VPNProfile{
+		{ID: "p-fb", Name: "DisconnectedFB", Protocol: config.ProtocolAnyConnect, Server: "vpn.local:443", Cookie: "tok", FallbackDirect: true},
+	}
+	cfg.ActiveProfileID = "p-fb"
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	proxyAddr := mgr.Status().Proxy.ListenAddr
+
+	// 1. Direct fallback to Vane's own proxy listener must fail immediately (no self-loop storm).
+	cLoop, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = cLoop.Close() }()
+	_, _ = io.WriteString(cLoop, "CONNECT "+proxyAddr+" HTTP/1.1\r\nHost: "+proxyAddr+"\r\n\r\n")
+	lineLoop, err := bufio.NewReader(cLoop).ReadString('\n')
+	if err != nil || !strings.Contains(lineLoop, "502") {
+		t.Fatalf("expected 502 on self-proxy loop target, got line=%q err=%v", lineLoop, err)
+	}
+
+	// 2. Direct fallback to a fake-IP (198.18.0.0/15) must fail immediately without routing loop.
+	cFake, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy for fake-IP: %v", err)
+	}
+	defer func() { _ = cFake.Close() }()
+	_, _ = io.WriteString(cFake, "CONNECT 198.18.0.88:443 HTTP/1.1\r\nHost: 198.18.0.88:443\r\n\r\n")
+	lineFake, err := bufio.NewReader(cFake).ReadString('\n')
+	if err != nil || !strings.Contains(lineFake, "502") {
+		t.Fatalf("expected 502 on fake-IP direct target, got line=%q err=%v", lineFake, err)
+	}
+
+	// 3. Legitimate disconnected fallback to local HTTP server succeeds cleanly.
+	proxyURL, err := url.Parse("http://" + proxyAddr)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	cli := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+	}
+	resp, err := cli.Get(targetSrv.URL + "/health")
+	if err != nil {
+		t.Fatalf("expected legitimate fallback direct request to succeed, got: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "fallback-ok" {
+		t.Fatalf("unexpected fallback response: status=%d body=%q", resp.StatusCode, string(body))
 	}
 }

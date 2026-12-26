@@ -338,7 +338,11 @@ func (s *Server) dialRouted(ctx context.Context, host, port string) (net.Conn, R
 		s.log.Warn("proxy dial failed", "route", routeName, "reason", dec.Reason, "target", net.JoinHostPort(host, port), "err", err)
 		return nil, dec, rec, err
 	}
-	s.log.Debug("proxy connected", "route", routeName, "reason", dec.Reason, "target", net.JoinHostPort(host, port))
+	remoteAddr := ""
+	if conn != nil && conn.RemoteAddr() != nil {
+		remoteAddr = conn.RemoteAddr().String()
+	}
+	s.log.Debug("proxy connected", "route", routeName, "reason", dec.Reason, "target", net.JoinHostPort(host, port), "remote", remoteAddr)
 	return conn, dec, rec, nil
 }
 
