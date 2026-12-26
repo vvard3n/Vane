@@ -32,11 +32,15 @@ func lightStep(on, shown bool, ticks int) (int, bool) {
 // panelOnFirstOpen reports whether the tray panel is created lazily on first
 // click rather than at startup, avoiding an idle renderer process (~60–80 MB)
 // for users who never open it.
-func panelOnFirstOpen(goos string) bool { return goos == "darwin" || goos == "windows" }
+func panelOnFirstOpen(goos string) bool {
+	return goos == "darwin" || goos == "windows" || goos == "linux"
+}
 
-// mainOnFirstOpen reports whether the main window is created lazily on macOS
-// when starting in tray-only mode.
-func mainOnFirstOpen(goos string, showMain bool) bool { return goos == "darwin" && !showMain }
+// mainOnFirstOpen reports whether the main window is created lazily when
+// starting without showing the main window (e.g. tray-only startup).
+func mainOnFirstOpen(goos string, showMain bool) bool {
+	return (goos == "darwin" || goos == "windows" || goos == "linux") && !showMain
+}
 
 // mainClosingHides reports whether a main window's WindowClosing hook should
 // cancel the close and hide it instead of letting Wails destroy it.
@@ -103,14 +107,29 @@ func shouldShowMainOnStart(startInTray bool, sub string, cfg config.Config) bool
 }
 
 func effectiveLang(pref string) string {
+	return effectiveLangWith(pref, os.Getenv, detectSystemLocale)
+}
+
+func effectiveLangWith(pref string, getenv func(string) string, sysLocale func() string) string {
 	switch pref {
 	case config.LangZH:
 		return config.LangZH
 	case config.LangEN:
 		return config.LangEN
 	default:
-		for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-			v := strings.ToLower(os.Getenv(k))
+		if getenv != nil {
+			for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+				v := strings.ToLower(strings.TrimSpace(getenv(k)))
+				if strings.HasPrefix(v, "zh") {
+					return config.LangZH
+				}
+				if v != "" {
+					return config.LangEN
+				}
+			}
+		}
+		if sysLocale != nil {
+			v := strings.ToLower(strings.TrimSpace(sysLocale()))
 			if strings.HasPrefix(v, "zh") {
 				return config.LangZH
 			}

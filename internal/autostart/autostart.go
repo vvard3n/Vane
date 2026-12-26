@@ -16,6 +16,9 @@ const Arg = "tray"
 // LoginItemsURL opens macOS System Settings › General › Login Items.
 const LoginItemsURL = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
 
+// WindowsStartupAppsURL opens Windows Settings › Apps › Startup.
+const WindowsStartupAppsURL = "ms-settings:startupapps"
+
 // State reflects whether Vane will actually open at login.
 type State string
 

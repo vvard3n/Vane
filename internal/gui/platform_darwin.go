@@ -428,7 +428,9 @@ import "C"
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -564,6 +566,22 @@ func setMacTrayStatus(state, badge string, showRate bool, upText, downText strin
 		sr = 1
 	}
 	return C.setMacTrayComposite(stateCode, cBadge, sr, cUp, cDown) != 0
+}
+
+func windowsAppOptions() application.WindowsOptions {
+	return application.WindowsOptions{
+		DisableQuitOnLastWindowClosed: true,
+	}
+}
+
+func detachCommand(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
 }
 
 // appIconFor lets macOS use the bundle's compiled Assets.car / AppIcon.icns when bundled.

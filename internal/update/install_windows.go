@@ -9,6 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+const (
+	winDetachedProcess  = 0x00000008
+	winNewProcessGroup  = 0x00000200
+	winCreateNoWindow   = 0x08000000
+	winRelaunchCreation = winCreateNoWindow | winDetachedProcess | winNewProcessGroup
 )
 
 // DetectTarget inspects the running Windows executable directory to see if it can
@@ -41,8 +50,9 @@ func stageDarwinDMG(context.Context, string, string) (string, error) {
 }
 
 // ApplyAndRelaunch renames the running Windows executable to .old, moves the new
-// binary into place (rolling back on error), and launches the updated process.
-func ApplyAndRelaunch(stagedPath string, target Target, _ bool) error {
+// binary into place (rolling back on error), and launches a detached helper that
+// waits for the current process to exit before starting the updated executable.
+func ApplyAndRelaunch(stagedPath string, target Target, showWindow bool) error {
 	if !target.CanReplace || target.ExePath == "" {
 		return errors.New("current installation cannot be replaced automatically")
 	}
@@ -74,13 +84,39 @@ func ApplyAndRelaunch(stagedPath string, target Target, _ bool) error {
 	}
 	_ = os.RemoveAll(filepath.Dir(stagedPath))
 
-	cmd := exec.Command(exe, os.Args[1:]...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	args := relaunchArgs(os.Args[1:], showWindow)
+	if ps := findPowerShell(); ps != "" {
+		script := windowsPowerShellRelaunchScript(os.Getpid(), exe, args)
+		cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: winRelaunchCreation}
+		return cmd.Start()
+	}
+
+	cmdArgs := []string{"/C", "timeout /t 2 /nobreak >NUL & start \"\" \"" + exe + "\""}
+	for _, a := range args {
+		cmdArgs[1] += " \"" + strings.ReplaceAll(a, "\"", "") + "\""
+	}
+	cmd := exec.Command("cmd.exe", cmdArgs...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: winRelaunchCreation}
 	return cmd.Start()
 }
 
-// CleanupOld removes the leftover .old binary from the previous update.
+func findPowerShell() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		candidate := filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			return candidate
+		}
+	}
+	if p, err := exec.LookPath("powershell.exe"); err == nil {
+		return p
+	}
+	return ""
+}
+
+// CleanupOld removes the leftover .old / .new binaries from the previous update.
 func CleanupOld() {
 	exe, err := os.Executable()
 	if err != nil {

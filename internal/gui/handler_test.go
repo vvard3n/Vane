@@ -750,3 +750,42 @@ func TestQuickPasswordModalAssets(t *testing.T) {
 		t.Errorf("quick password modal CSS should use design tokens only, found '#'")
 	}
 }
+
+func TestCrossPlatformLoginItemsAndQuitShortcut(t *testing.T) {
+	if u, err := resolveAllowedURLFor("login_items", "darwin"); err != nil || !strings.HasPrefix(u, "x-apple.systempreferences:") {
+		t.Fatalf("darwin login_items = (%q, %v)", u, err)
+	}
+	if u, err := resolveAllowedURLFor("login_items", "windows"); err != nil || u != "ms-settings:startupapps" {
+		t.Fatalf("windows login_items = (%q, %v)", u, err)
+	}
+	if _, err := resolveAllowedURLFor("login_items", "linux"); err == nil {
+		t.Fatalf("expected error for linux login_items")
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /app.js: status %d", rec.Code)
+	}
+	src := rec.Body.String()
+	for _, want := range []string{
+		"(isMac || state.meta.os === 'windows')",
+		"(state.meta.os === 'darwin' ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey))",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("/app.js missing cross-platform parity snippet %q", want)
+		}
+	}
+}

@@ -153,14 +153,38 @@ func Run(keepData bool) *Report {
 }
 
 // AfterExit waits for pid to exit (up to wait) before removing Vane's data directories.
+// If any directory fails to delete (e.g. a WebView2 subprocess briefly holding a file
+// lock on Windows), it retries the remaining directories for up to 3 seconds.
 func AfterExit(pid int, wait time.Duration) *Report {
 	until := time.Now().Add(wait)
 	for isAlive(pid) && time.Now().Before(until) {
 		time.Sleep(200 * time.Millisecond)
 	}
-	r := &Report{}
-	Data(r)
-	return r
+	return removeDataWithRetry(3*time.Second, 300*time.Millisecond)
+}
+
+var removeAllFn = os.RemoveAll
+
+func removeDataWithRetry(maxWait, interval time.Duration) *Report {
+	targets := Folders()
+	deadline := time.Now().Add(maxWait)
+	for {
+		r := &Report{}
+		var remaining []string
+		for _, p := range targets {
+			d := Done{What: p}
+			if err := removeAllFn(p); err != nil {
+				d.Err = err.Error()
+				remaining = append(remaining, p)
+			}
+			r.Data = append(r.Data, d)
+		}
+		if len(remaining) == 0 || !time.Now().Before(deadline) {
+			return r
+		}
+		targets = remaining
+		time.Sleep(interval)
+	}
 }
 
 // DataAfterExit spawns a detached helper process (`vane uninstall --data-after <pid>`)

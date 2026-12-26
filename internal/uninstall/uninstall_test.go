@@ -191,3 +191,55 @@ func TestAfterExitAndDataAfterExitAndFailures(t *testing.T) {
 		t.Fatalf("expected failure recorded in Report, got %v", failRep.Says())
 	}
 }
+
+func TestRemoveDataWithRetrySucceedsAfterTransientLock(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "vane")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	origHome := userHomeDirFn
+	origCfg := configDirFn
+	origLegacy := legacyConfigDirFn
+	origLogs := logsDirFn
+	origCache := cacheDirFn
+	origSys := systemCacheDirsFn
+	origRm := removeAllFn
+	t.Cleanup(func() {
+		userHomeDirFn = origHome
+		configDirFn = origCfg
+		legacyConfigDirFn = origLegacy
+		logsDirFn = origLogs
+		cacheDirFn = origCache
+		systemCacheDirsFn = origSys
+		removeAllFn = origRm
+	})
+
+	userHomeDirFn = func() (string, error) { return home, nil }
+	configDirFn = func() (string, error) { return cfg, nil }
+	legacyConfigDirFn = func() (string, error) { return "", errors.New("none") }
+	logsDirFn = func() (string, error) { return "", errors.New("none") }
+	cacheDirFn = func() (string, error) { return "", errors.New("none") }
+	systemCacheDirsFn = func() []string { return nil }
+
+	attempts := 0
+	removeAllFn = func(p string) error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("file in use")
+		}
+		return os.RemoveAll(p)
+	}
+
+	rep := removeDataWithRetry(500*time.Millisecond, 10*time.Millisecond)
+	if rep.Failed() {
+		t.Fatalf("expected retry to succeed, got %v", rep.Says())
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts)
+	}
+	if _, err := os.Stat(cfg); !os.IsNotExist(err) {
+		t.Fatalf("expected cfg deleted after retry")
+	}
+}

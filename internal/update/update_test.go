@@ -313,3 +313,118 @@ func TestDownloadAndStageVerifyAndUnpack(t *testing.T) {
 		t.Fatalf("expected unsafe tar entry error, got %v", err)
 	}
 }
+
+func TestDownloadAndStageKeepsArchiveWhenCannotReplace(t *testing.T) {
+	origClient := downloadClient
+	t.Cleanup(func() { downloadClient = origClient })
+
+	zipBytes := makeTestZip(t, "Vane.exe", []byte("win-bin-payload"))
+	tgzBytes := makeTestTarGz(t, "Vane", []byte("linux-bin-payload"))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/win.zip":
+			_, _ = w.Write(zipBytes)
+		case "/linux.tar.gz":
+			_, _ = w.Write(tgzBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	downloadClient = srv.Client()
+
+	winPath, err := DownloadAndStage(context.Background(), Asset{
+		Name:   "Vane-v0.3.0-windows-amd64.zip",
+		URL:    srv.URL + "/win.zip",
+		Size:   int64(len(zipBytes)),
+		SHA256: sha256Hex(zipBytes),
+	}, Target{CanReplace: false}, "Vane/test", nil)
+	if err != nil {
+		t.Fatalf("DownloadAndStage zip CanReplace=false failed: %v", err)
+	}
+	defer os.RemoveAll(filepath.Dir(winPath))
+	if !strings.HasSuffix(winPath, ".zip") {
+		t.Fatalf("expected kept .zip archive path, got %q", winPath)
+	}
+	if got, err := os.ReadFile(winPath); err != nil || !bytes.Equal(got, zipBytes) {
+		t.Fatalf("kept zip bytes mismatch: len=%d err=%v", len(got), err)
+	}
+
+	linuxPath, err := DownloadAndStage(context.Background(), Asset{
+		Name:   "Vane-v0.3.0-linux-amd64.tar.gz",
+		URL:    srv.URL + "/linux.tar.gz",
+		Size:   int64(len(tgzBytes)),
+		SHA256: sha256Hex(tgzBytes),
+	}, Target{CanReplace: false}, "Vane/test", nil)
+	if err != nil {
+		t.Fatalf("DownloadAndStage tar.gz CanReplace=false failed: %v", err)
+	}
+	defer os.RemoveAll(filepath.Dir(linuxPath))
+	if !strings.HasSuffix(linuxPath, ".tar.gz") {
+		t.Fatalf("expected kept .tar.gz archive path, got %q", linuxPath)
+	}
+	if got, err := os.ReadFile(linuxPath); err != nil || !bytes.Equal(got, tgzBytes) {
+		t.Fatalf("kept tar.gz bytes mismatch: len=%d err=%v", len(got), err)
+	}
+}
+
+func TestRelaunchArgs(t *testing.T) {
+	cases := []struct {
+		name       string
+		orig       []string
+		showWindow bool
+		want       []string
+	}{
+		{"web mode untouched", []string{"web", "--addr", ":9000"}, false, []string{"web", "--addr", ":9000"}},
+		{"show window strips tray sub", []string{"tray", "--config", "/tmp/c.json"}, true, []string{"--config", "/tmp/c.json"}},
+		{"show window strips tray flags", []string{"-tray", "--tray=true", "--connect"}, true, []string{"--connect"}},
+		{"hide window prepends tray once", []string{"app", "-tray=false", "--config", "a b.json"}, false, []string{"tray", "--config", "a b.json"}},
+		{"hide window keeps empty", nil, false, []string{"tray"}},
+		{"show window keeps empty", nil, true, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := relaunchArgs(tc.orig, tc.showWindow)
+			if len(got) != len(tc.want) {
+				t.Fatalf("relaunchArgs(%v, %v) = %v, want %v", tc.orig, tc.showWindow, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("relaunchArgs(%v, %v)[%d] = %q, want %q", tc.orig, tc.showWindow, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestLinuxRelaunchScript(t *testing.T) {
+	s := linuxRelaunchScript(4242, "/opt/my'app/Vane", []string{"tray", "--config", "/tmp/a'b.json"})
+	for _, want := range []string{
+		"pid=4242;",
+		"i -lt 150",
+		"kill -0 $pid",
+		`exec '/opt/my'\''app/Vane' 'tray' '--config' '/tmp/a'\''b.json'`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("linuxRelaunchScript missing %q in:\n%s", want, s)
+		}
+	}
+}
+
+func TestWindowsPowerShellRelaunchScript(t *testing.T) {
+	s := windowsPowerShellRelaunchScript(1234, `C:\Users\O'Brien\Vane.exe`, []string{"tray", "--config", `C:\cfg\vane.json`})
+	for _, want := range []string{
+		"Wait-Process -Id 1234 -Timeout 30",
+		"Start-Process -FilePath 'C:\\Users\\O''Brien\\Vane.exe'",
+		"-ArgumentList 'tray', '",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("windowsPowerShellRelaunchScript missing %q in:\n%s", want, s)
+		}
+	}
+	noArgs := windowsPowerShellRelaunchScript(99, `C:\Vane.exe`, nil)
+	if strings.Contains(noArgs, "-ArgumentList") {
+		t.Errorf("unexpected -ArgumentList when args empty: %s", noArgs)
+	}
+}

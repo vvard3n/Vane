@@ -50,18 +50,9 @@ func ListInterfaces() ([]InterfaceInfo, error) {
 			}
 		}
 
-		// Filter out noisy virtual interfaces like awdl0, llw0, anpi0, bridge0, utunX unless they are hardware ports.
+		// Filter out noisy virtual interfaces unless they are hardware ports.
 		if !isHW {
-			if strings.HasPrefix(iface.Name, "awdl") ||
-				strings.HasPrefix(iface.Name, "llw") ||
-				strings.HasPrefix(iface.Name, "anpi") ||
-				strings.HasPrefix(iface.Name, "ap") ||
-				strings.HasPrefix(iface.Name, "gif") ||
-				strings.HasPrefix(iface.Name, "stf") ||
-				strings.HasPrefix(iface.Name, "XHC") ||
-				strings.HasPrefix(iface.Name, "utun") ||
-				strings.HasPrefix(iface.Name, "ipsec") ||
-				strings.HasPrefix(iface.Name, "bridge") {
+			if isIgnoredVirtualInterface(runtime.GOOS, iface.Name) {
 				continue
 			}
 			if len(v4s) == 0 {

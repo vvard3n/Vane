@@ -26,6 +26,26 @@ func TestRoutingModeBadge(t *testing.T) {
 	}
 }
 
+func TestRoutingModeLabel(t *testing.T) {
+	cases := []struct {
+		mode string
+		lang string
+		want string
+	}{
+		{config.RoutingModeVPNOnly, config.LangZH, "外部分流 (E)"},
+		{config.RoutingModeSplitRules, config.LangZH, "内置规则 (R)"},
+		{config.RoutingModeGlobal, config.LangZH, "全局接管 (G)"},
+		{config.RoutingModeVPNOnly, config.LangEN, "External Router (E)"},
+		{config.RoutingModeSplitRules, config.LangEN, "Split Rules (R)"},
+		{config.RoutingModeGlobal, config.LangEN, "Global (G)"},
+	}
+	for _, tc := range cases {
+		if got := routingModeLabel(tc.mode, tc.lang); got != tc.want {
+			t.Errorf("routingModeLabel(%q, %q) = %q, want %q", tc.mode, tc.lang, got, tc.want)
+		}
+	}
+}
+
 func TestShouldShowTrayRate(t *testing.T) {
 	cases := []struct {
 		mode  string

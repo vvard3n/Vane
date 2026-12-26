@@ -646,6 +646,10 @@ func writeUIError(w http.ResponseWriter, code int, msg string) {
 }
 
 func resolveAllowedURL(target string) (string, error) {
+	return resolveAllowedURLFor(target, runtime.GOOS)
+}
+
+func resolveAllowedURLFor(target, goos string) (string, error) {
 	switch target {
 	case "repo":
 		return vaneRepoURL, nil
@@ -654,10 +658,14 @@ func resolveAllowedURL(target string) (string, error) {
 	case "releases":
 		return vaneReleasesURL, nil
 	case "login_items":
-		if runtime.GOOS != "darwin" {
-			return "", errors.New("login items link is only available on macOS")
+		switch goos {
+		case "darwin":
+			return autostart.LoginItemsURL, nil
+		case "windows":
+			return autostart.WindowsStartupAppsURL, nil
+		default:
+			return "", errors.New("login items link is only available on macOS and Windows")
 		}
-		return autostart.LoginItemsURL, nil
 	default:
 		if !strings.ContainsAny(target, " \t\r\n?#") {
 			for _, prefix := range []string{

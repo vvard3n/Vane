@@ -33,15 +33,7 @@ func (d *BoundPacketDialer) DialPacket(ctx context.Context, network, addr string
 		return nil, fmt.Errorf("netif: interface %q not found: %w", d.InterfaceName, err)
 	}
 
-	// Determine target address family so we bind with matching socket option.
-	listenNet := "udp4"
-	listenAddr := "0.0.0.0:0"
-	if remote, rerr := net.ResolveUDPAddr(network, addr); rerr == nil && remote.IP != nil {
-		if remote.IP.To4() == nil {
-			listenNet = "udp6"
-			listenAddr = "[::]:0"
-		}
-	}
+	listenNet, listenAddr, _ := resolvePacketTarget(network, addr)
 
 	lc := net.ListenConfig{
 		Control: bindSocketControl(iface.Index),

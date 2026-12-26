@@ -68,6 +68,7 @@ func disable() error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		if errors.Is(err, registry.ErrNotExist) {
+			_ = clearApprovedMarker()
 			return nil
 		}
 		return err
@@ -76,6 +77,7 @@ func disable() error {
 	if err := k.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
 		return err
 	}
+	_ = clearApprovedMarker()
 	return nil
 }
 

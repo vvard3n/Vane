@@ -408,7 +408,17 @@ func routingModeBadge(mode string) string {
 	}
 }
 
-func routingModeLabel(mode string) string {
+func routingModeLabel(mode, lang string) string {
+	if lang == config.LangEN {
+		switch mode {
+		case config.RoutingModeSplitRules:
+			return "Split Rules (R)"
+		case config.RoutingModeGlobal:
+			return "Global (G)"
+		default:
+			return "External Router (E)"
+		}
+	}
 	switch mode {
 	case config.RoutingModeSplitRules:
 		return "内置规则 (R)"

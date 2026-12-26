@@ -566,6 +566,10 @@ func DownloadAndStage(ctx context.Context, asset Asset, target Target, userAgent
 		keepStage = true
 		return stagedApp, nil
 	case strings.HasSuffix(lower, ".zip"):
+		if !target.CanReplace {
+			keepStage = true
+			return archivePath, nil
+		}
 		binPath, err := extractFromZip(archivePath, stageDir, "Vane.exe")
 		if err != nil {
 			return "", err
@@ -574,6 +578,10 @@ func DownloadAndStage(ctx context.Context, asset Asset, target Target, userAgent
 		keepStage = true
 		return binPath, nil
 	case strings.HasSuffix(lower, ".tar.gz"):
+		if !target.CanReplace {
+			keepStage = true
+			return archivePath, nil
+		}
 		wantName := "Vane"
 		if strings.Contains(lower, "nogui") {
 			wantName = "vane-nogui"

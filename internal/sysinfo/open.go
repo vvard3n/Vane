@@ -38,6 +38,8 @@ func allowedURLScheme(scheme, goos string) bool {
 		return true
 	case "x-apple.systempreferences":
 		return goos == "darwin"
+	case "ms-settings":
+		return goos == "windows"
 	default:
 		return false
 	}

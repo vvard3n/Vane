@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -135,8 +137,12 @@ func (h *desktopHost) PickCertFile() (string, error) {
 	if h.app == nil {
 		return "", nil
 	}
+	title := "选择 CA 根证书（PEM / CRT）"
+	if effectiveLang(h.mgr.Config().Lang) == config.LangEN {
+		title = "Select CA Root Certificate (PEM / CRT)"
+	}
 	d := h.app.Dialog.OpenFile().
-		SetTitle("选择 CA 根证书（PEM / CRT）").
+		SetTitle(title).
 		CanChooseFiles(true).
 		CanChooseDirectories(false).
 		AddFilter("Certificate Files", "*.pem;*.crt;*.cer")
@@ -269,7 +275,16 @@ func relaunchSelf() {
 			return
 		}
 	}
-	_ = exec.Command(exe).Start()
+	if runtime.GOOS == "linux" {
+		if appImage := os.Getenv("APPIMAGE"); appImage != "" {
+			if fi, err := os.Stat(appImage); err == nil && !fi.IsDir() {
+				exe = appImage
+			}
+		}
+	}
+	cmd := exec.Command(exe)
+	detachCommand(cmd)
+	_ = cmd.Start()
 }
 
 func (h *desktopHost) hideMain() {
@@ -348,7 +363,7 @@ func (h *desktopHost) updateTrayVisual() {
 	h.lastBadge = badge
 	h.trayMu.Unlock()
 
-	tooltip := fmt.Sprintf("Vane · %s", routingModeLabel(cfg.RoutingMode))
+	tooltip := fmt.Sprintf("Vane · %s", routingModeLabel(cfg.RoutingMode, lang))
 	if st.State == tunnel.StateConnected {
 		tooltip = fmt.Sprintf("%s · ↑ %s / ↓ %s", tooltip, upStr, downStr)
 	}
@@ -466,13 +481,12 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 		Mac: application.MacOptions{
 			ActivationPolicy: dockPolicy(initDock),
 		},
-		Windows: application.WindowsOptions{
-			DisableQuitOnLastWindowClosed: true,
-		},
+		Windows: windowsAppOptions(),
 		Linux: application.LinuxOptions{
 			DisableQuitOnLastWindowClosed: true,
 			ProgramName:                   "vane",
 		},
+		DisableDefaultSignalHandler: true,
 		ShouldQuit: func() bool {
 			if h.skipQuitConfirm.Load() || isSystemShutdownQuit() || !h.mgr.Config().IsConfirmQuit() {
 				return true
@@ -569,7 +583,7 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 
 	initBadge := routingModeBadge(cfg.RoutingMode)
 	h.tray = h.app.SystemTray.New()
-	h.tray.SetTooltip("Vane · " + routingModeLabel(cfg.RoutingMode))
+	h.tray.SetTooltip("Vane · " + routingModeLabel(cfg.RoutingMode, initLang))
 	if runtime.GOOS == "darwin" {
 		h.tray.SetTemplateIcon(trayIconPNG(tunnel.StateDisconnected, initBadge, true))
 	} else {
@@ -651,6 +665,17 @@ func RunDesktop(mgr *tunnel.Manager, version string, showMain bool) error {
 			case <-t.C:
 				h.updateTrayVisual()
 			}
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			h.QuitImmediate()
+		case <-h.stopWatch:
 		}
 	}()
 

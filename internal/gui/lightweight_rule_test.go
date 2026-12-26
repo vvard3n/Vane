@@ -36,7 +36,8 @@ func TestPanelOnFirstOpen(t *testing.T) {
 	for goos, want := range map[string]bool{
 		"darwin":  true,
 		"windows": true,
-		"linux":   false,
+		"linux":   true,
+		"freebsd": false,
 	} {
 		if got := panelOnFirstOpen(goos); got != want {
 			t.Errorf("panelOnFirstOpen(%q) = %v, want %v", goos, got, want)
@@ -52,12 +53,44 @@ func TestMainOnFirstOpen(t *testing.T) {
 	}{
 		{"darwin", false, true},
 		{"darwin", true, false},
-		{"windows", false, false},
-		{"linux", false, false},
+		{"windows", false, true},
+		{"windows", true, false},
+		{"linux", false, true},
+		{"linux", true, false},
+		{"freebsd", false, false},
 	} {
 		if got := mainOnFirstOpen(tc.goos, tc.showMain); got != tc.want {
 			t.Errorf("mainOnFirstOpen(%q, %v) = %v, want %v", tc.goos, tc.showMain, got, tc.want)
 		}
+	}
+}
+
+func TestEffectiveLangWith(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	noSys := func() string { return "" }
+
+	if got := effectiveLangWith(config.LangEN, noEnv, func() string { return "zh-Hans-CN" }); got != config.LangEN {
+		t.Errorf("explicit EN should win, got %q", got)
+	}
+	if got := effectiveLangWith(config.LangZH, func(string) string { return "en_US.UTF-8" }, func() string { return "en-US" }); got != config.LangZH {
+		t.Errorf("explicit ZH should win, got %q", got)
+	}
+	if got := effectiveLangWith(config.LangSystem, func(k string) string {
+		if k == "LANG" {
+			return "en_US.UTF-8"
+		}
+		return ""
+	}, func() string { return "zh-Hans" }); got != config.LangEN {
+		t.Errorf("env LANG should take priority over sysLocale, got %q", got)
+	}
+	if got := effectiveLangWith(config.LangSystem, noEnv, func() string { return "en-US" }); got != config.LangEN {
+		t.Errorf("sysLocale en-US should yield EN, got %q", got)
+	}
+	if got := effectiveLangWith(config.LangSystem, noEnv, func() string { return "zh-Hans-CN" }); got != config.LangZH {
+		t.Errorf("sysLocale zh-Hans-CN should yield ZH, got %q", got)
+	}
+	if got := effectiveLangWith(config.LangSystem, noEnv, noSys); got != config.LangZH {
+		t.Errorf("empty fallback should yield ZH, got %q", got)
 	}
 }
 

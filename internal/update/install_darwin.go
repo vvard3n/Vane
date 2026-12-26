@@ -215,10 +215,6 @@ func scheduleRelaunch(bundlePath string, pid int, showWindow bool) error {
 	return cmd.Start()
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // CleanupOld removes leftover backup bundles created by prior updates.
 func CleanupOld() {
 	exe, err := os.Executable()

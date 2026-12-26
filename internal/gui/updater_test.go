@@ -162,3 +162,29 @@ func TestUpdaterAutoPrefsUsingAndWaitCancel(t *testing.T) {
 		t.Fatalf("expected autoSkip v0.3.0, got %q", skip)
 	}
 }
+
+func TestCanOpenPkgFor(t *testing.T) {
+	cases := []struct {
+		goos       string
+		asset      string
+		canReplace bool
+		nogui      bool
+		want       bool
+	}{
+		{"darwin", "Vane-v1.0.0-darwin-arm64.dmg", false, false, true},
+		{"darwin", "Vane-v1.0.0-darwin-arm64.dmg", true, false, false},
+		{"windows", "Vane-v1.0.0-windows-amd64.zip", false, false, true},
+		{"windows", "Vane-v1.0.0-windows-amd64.zip", true, false, false},
+		{"linux", "Vane-v1.0.0-linux-amd64.tar.gz", false, false, true},
+		{"linux", "Vane-v1.0.0-nogui-linux-amd64.tar.gz", false, true, false},
+		{"linux", "Vane-v1.0.0-linux-amd64.tar.gz", true, false, false},
+		{"freebsd", "Vane-v1.0.0-freebsd-amd64.tar.gz", false, false, false},
+		{"darwin", "", false, false, false},
+	}
+	for _, tc := range cases {
+		if got := canOpenPkgFor(tc.goos, tc.asset, tc.canReplace, tc.nogui); got != tc.want {
+			t.Errorf("canOpenPkgFor(%q, %q, %v, %v) = %v, want %v",
+				tc.goos, tc.asset, tc.canReplace, tc.nogui, got, tc.want)
+		}
+	}
+}

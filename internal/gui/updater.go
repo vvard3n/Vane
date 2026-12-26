@@ -330,7 +330,7 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 	if out.URL == "" {
 		out.URL = vaneReleasesURL
 	}
-	if u.hasAsset && strings.HasSuffix(strings.ToLower(u.asset.Name), ".dmg") && !u.target.CanReplace && runtime.GOOS == "darwin" {
+	if u.hasAsset && canOpenPkgFor(runtime.GOOS, u.asset.Name, u.target.CanReplace, update.IsNoGUI()) {
 		out.CanOpenPkg = true
 	}
 	if out.Latest != "" && (!cfg.IsUpdateShowPill() || isSkipActive(cfg, out.Latest)) {
@@ -352,6 +352,23 @@ func (u *appUpdater) snapshotLocked() updateStatus {
 		}
 	}
 	return out
+}
+
+func canOpenPkgFor(goos, assetName string, canReplace, nogui bool) bool {
+	if canReplace || nogui || assetName == "" {
+		return false
+	}
+	lower := strings.ToLower(assetName)
+	switch goos {
+	case "darwin":
+		return strings.HasSuffix(lower, ".dmg")
+	case "windows":
+		return strings.HasSuffix(lower, ".zip")
+	case "linux":
+		return strings.HasSuffix(lower, ".tar.gz")
+	default:
+		return false
+	}
 }
 
 func isSkipActive(cfg config.Config, ver string) bool {

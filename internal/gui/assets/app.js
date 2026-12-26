@@ -2547,7 +2547,7 @@ function renderSettings() {
       ], c.tray_rate_mode || 'connected'), { cls: 'app-only' }) : '',
     !isWeb ? prefRow('', '开机自启 launch at login autostart startup 登录 启动', t('开机自启'),
       autoNeedsAllow
-        ? `<div class="sub pref-warn">${esc(t('已在系统登录项中被禁用，需前往系统设置允许后台运行。'))} ${isMac ? `<button type="button" class="text set-link-btn" id="openLoginItemsBtn">${esc(t('前往系统设置'))}</button>` : ''}</div>`
+        ? `<div class="sub pref-warn">${esc(t('已在系统登录项中被禁用，需前往系统设置允许后台运行。'))} ${(isMac || state.meta.os === 'windows') ? `<button type="button" class="text set-link-btn" id="openLoginItemsBtn">${esc(t('前往系统设置'))}</button>` : ''}</div>`
         : `<div class="sub">${esc(t('登录系统后自动在托盘/菜单栏静默启动 Vane，不弹出主窗口。'))}</div>`,
       renderSegsHTML('set-autostart', [
         { value: '0', label: t('关闭') },
@@ -2920,7 +2920,7 @@ function renderSettings() {
     });
   });
 
-  // Login Items link (macOS)
+  // Login Items / Startup Apps link (macOS / Windows)
   root.querySelector('#openLoginItemsBtn')?.addEventListener('click', () => {
     api('POST', '/api/ui/open-url', { target: 'login_items' }).catch(() => {});
   });
@@ -4452,12 +4452,10 @@ function initChrome() {
     } else if (
       !isPanel &&
       state.meta.mode === 'desktop' &&
-      state.meta.os === 'darwin' &&
-      e.metaKey &&
-      !e.ctrlKey &&
       !e.altKey &&
       !e.shiftKey &&
-      e.key.toLowerCase() === 'q'
+      e.key.toLowerCase() === 'q' &&
+      (state.meta.os === 'darwin' ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey))
     ) {
       e.preventDefault();
       api('POST', '/api/ui/quit');

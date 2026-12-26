@@ -1,10 +1,11 @@
-//go:build !nogui && !darwin
+//go:build !nogui && !darwin && !windows
 
 package gui
 
 import (
-	"runtime"
+	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -48,6 +49,22 @@ func appIconFor() []byte { return fallbackAppIconPNG() }
 
 func isSystemShutdownQuit() bool { return false }
 
+func windowsAppOptions() application.WindowsOptions {
+	return application.WindowsOptions{
+		DisableQuitOnLastWindowClosed: true,
+	}
+}
+
+func detachCommand(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
+}
+
 func promptQuitConfirm(app *application.App, mainWin *application.WebviewWindow, lang string, onResult func(confirmed bool)) {
 	if app == nil {
 		onResult(true)
@@ -72,13 +89,6 @@ func promptQuitConfirm(app *application.App, mainWin *application.WebviewWindow,
 			SetIcon(appIconFor())
 		if attachWin != nil {
 			d.AttachToWindow(attachWin)
-		}
-		if runtime.GOOS == "windows" {
-			d.AddButton("Yes").SetAsDefault().OnClick(func() { finish(true) })
-			d.AddButton("No").SetAsCancel().OnClick(func() { finish(false) })
-			d.Show()
-			finish(false)
-			return
 		}
 		d.AddButton(cancelLbl).SetAsCancel().OnClick(func() { finish(false) })
 		d.AddButton(quitLbl).SetAsDefault().OnClick(func() { finish(true) })

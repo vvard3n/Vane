@@ -24,4 +24,10 @@ func TestOpenURLRejectsDisallowedSchemes(t *testing.T) {
 	if allowedURLScheme("x-apple.systempreferences", "linux") {
 		t.Errorf("systempreferences must be rejected on non-darwin")
 	}
+	if !allowedURLScheme("ms-settings", "windows") {
+		t.Errorf("ms-settings should be allowed on windows")
+	}
+	if allowedURLScheme("ms-settings", "darwin") || allowedURLScheme("ms-settings", "linux") {
+		t.Errorf("ms-settings must be rejected on non-windows")
+	}
 }
