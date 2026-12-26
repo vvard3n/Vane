@@ -2725,20 +2725,12 @@ function renderSettings() {
         <code class="val-txt">${esc(proxyURL)}</code>
         <button type="button" class="icon" id="aboutCopyProxy" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
       </div>`),
-    prefRow('', '项目主页 website github repo 源码 官网', t('项目主页'),
-      `<div class="sub">${esc(t('下载、文档与更新说明'))}</div>`,
-      `<div class="pref-val">
-        <span class="val-txt">github.com/vvard3n/Vane</span>
-        <button type="button" class="text sm" id="aboutOpenRepo">${esc(t('打开'))}</button>
-      </div>`),
     prefRow('', '开源许可 license open source mit 协议', t('开源许可'),
       `<div class="sub">${esc(t('Vane 所用代码和组件的许可声明'))}</div>`,
       `<div class="pref-val">
         <span class="val-txt">${esc(ab.license || 'MIT')}</span>
         <button type="button" class="text sm" id="aboutOpenLicense">${esc(t('查看'))}</button>
       </div>`),
-    prefRow('', '反馈问题 issue bug feedback 反馈', t('反馈问题'), '',
-      `<button type="button" class="text sm" id="aboutOpenIssues">${esc(t('打开'))}</button>`),
     !isWeb ? prefRow('', '退出 vane quit exit 关闭 退出', t('退出 Vane'),
       `<div class="sub">${esc(t('关闭当前应用并停止本地混合代理，同时还原已接管的系统代理。'))}</div>`,
       `<button type="button" class="text danger sm app-only" id="setQuitBtn">${ICONS.power}<span>${esc(t('退出'))}</span></button>`, { cls: 'app-only' }) : '',
@@ -3048,14 +3040,6 @@ function renderSettings() {
 
   root.querySelector('#aboutCopyProxy')?.addEventListener('click', async () => {
     if (await copyText(proxyURL)) showToast(t('已复制代理地址'), 'ok');
-  });
-
-  root.querySelector('#aboutOpenRepo')?.addEventListener('click', () => {
-    api('POST', '/api/ui/open-url', { target: 'repo' }).catch(() => {});
-  });
-
-  root.querySelector('#aboutOpenIssues')?.addEventListener('click', () => {
-    api('POST', '/api/ui/open-url', { target: 'issues' }).catch(() => {});
   });
 
   root.querySelector('#aboutOpenLicense')?.addEventListener('click', openLicenseModal);
