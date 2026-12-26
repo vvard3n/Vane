@@ -203,10 +203,14 @@ const EN_DICT = {
   '新功能': 'Features',
   '改进': 'Improvements',
   '性能改进': 'Performance Improvements',
+  '错误修复': 'Bug Fixes',
   '修复': 'Bug Fixes',
   '安全': 'Security',
   '变更': 'Changes',
   '文档': 'Documentation',
+  '路由': 'Routing',
+  '界面': 'Interface',
+  '托盘': 'Tray',
 
   // Activity view
   '隧道': 'Tunnel',

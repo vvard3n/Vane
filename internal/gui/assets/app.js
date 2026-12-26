@@ -1104,7 +1104,7 @@ function renderActivity() {
             ${subHTML}
           </div>
           <div class="gw-conn-acts">
-            ${canPwd ? `<button type="button" class="text action sm icon-only" data-act="pwd" title="${esc(t('改密码'))}" ${state.busy ? 'disabled' : ''}>${ICONS.key}</button>` : ''}
+            ${canPwd ? `<button type="button" class="text sm icon-only" data-act="pwd" title="${esc(t('改密码'))}" ${state.busy ? 'disabled' : ''}>${ICONS.key}</button>` : ''}
             <button type="button" class="lib-switch${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(p.name)}" ${state.busy ? 'disabled' : ''}><i></i></button>
           </div>
         </div>`;
@@ -1343,7 +1343,7 @@ function renderConnection() {
                   <div class="profile-acts">
                     ${
                       supportsPwd
-                        ? `<button type="button" class="text action icon-only" data-act="pwd" title="${esc(t('快速更新此配置密码'))}">${ICONS.key}</button>`
+                        ? `<button type="button" class="text icon-only" data-act="pwd" title="${esc(t('快速更新此配置密码'))}">${ICONS.key}</button>`
                         : ''
                     }
                     <button type="button" class="lib-switch${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(t('连接开关'))}" ${state.busy ? 'disabled' : ''}><i></i></button>
@@ -1545,7 +1545,7 @@ function renderRules() {
                     <button type="button" class="pick-btn" id="ruleEditPolicyPick" style="width:140px;flex:none"><span>${esc(profileNameById(d.policy || state.config.active_profile_id))}</span>${ICONS.chevDown}</button>
                     <input type="text" class="field-in" id="ruleEditCommentIn" style="width:130px" placeholder="${esc(editIsRS ? '规则集名称（可选）' : '注释（可选）')}" value="${esc(d.comment)}">
                     <button type="button" class="text primary" id="ruleEditCommit">确定</button>
-                    <button type="button" class="text action" id="ruleEditCancel">取消</button>
+                    <button type="button" class="text" id="ruleEditCancel">取消</button>
                   </div>`;
                 }
                 const isRS = String(r.type || '').toUpperCase() === 'RULE-SET';
@@ -1588,18 +1588,18 @@ function renderRules() {
               </button>
               <input type="text" class="field-in" id="ruleCommentIn" style="width:130px" placeholder="${esc(state.ruleDraftType === 'RULE-SET' ? '规则集名称（可选）' : '注释（可选）')}" value="${esc(state.ruleDraftComment)}">
               <button type="button" class="text primary" id="ruleAddCommit">确定</button>
-              <button type="button" class="text action" id="ruleAddCancel">取消</button>
+              <button type="button" class="text" id="ruleAddCancel">取消</button>
             </div>`
           : ''
       }
 
       <div class="rule-tbl-foot">
-        <button type="button" class="text action sm rule-tbl-btn" id="ruleAddToggle" title="添加规则" aria-label="添加规则">${ICONS.plus}</button>
-        <button type="button" class="text action sm rule-tbl-btn del" id="ruleDelSelected" title="删除选中规则" aria-label="删除选中规则" ${selectedVisible ? '' : 'disabled'}>${ICONS.minus}</button>
+        <button type="button" class="text sm rule-tbl-btn" id="ruleAddToggle" title="添加规则" aria-label="添加规则">${ICONS.plus}</button>
+        <button type="button" class="text sm rule-tbl-btn del" id="ruleDelSelected" title="删除选中规则" aria-label="删除选中规则" ${selectedVisible ? '' : 'disabled'}>${ICONS.minus}</button>
         <span class="grow"></span>
         ${
           hasRuleSets
-            ? `<button type="button" class="text action sm" id="ruleRefreshAll" ${state.ruleSetsBusy ? 'disabled' : ''}>${ICONS.refresh}<span>${esc(t(state.ruleSetsBusy ? '正在同步规则集...' : '刷新规则集'))}</span></button>`
+            ? `<button type="button" class="text sm" id="ruleRefreshAll" ${state.ruleSetsBusy ? 'disabled' : ''}>${ICONS.refresh}<span>${esc(t(state.ruleSetsBusy ? '正在同步规则集...' : '刷新规则集'))}</span></button>`
             : ''
         }
       </div>
@@ -1624,7 +1624,7 @@ function renderRules() {
             : ''
         }
       </div>
-      <button type="button" class="text action" id="rulesResetHitsBtn" ${state.busy ? 'disabled' : ''}>${esc(t('重置计数器'))}</button>
+      <button type="button" class="text" id="rulesResetHitsBtn" ${state.busy ? 'disabled' : ''}>${esc(t('重置计数器'))}</button>
     </div>
   `;
 
@@ -1959,7 +1959,7 @@ function renderProxy() {
         </div>
         <div class="form-inline" style="gap:6px">
           <button type="button" class="icon" id="snipRefresh" title="刷新配置片段">${ICONS.refresh}</button>
-          <button type="button" class="text action sm" id="snipCopy">${ICONS.copy}<span>复制</span></button>
+          <button type="button" class="text sm" id="snipCopy">${ICONS.copy}<span>复制</span></button>
         </div>
       </div>
       <div class="code-body" id="snipCodeBody">${isYAML ? highlightYAML(currentSnippet) : highlightINI(currentSnippet)}</div>
@@ -2056,8 +2056,8 @@ function renderLogs() {
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--fg-2)">
               <input type="checkbox" id="logAutoChk" style="accent-color:var(--accent)" ${state.logAutoScroll ? 'checked' : ''}> 自动滚动
             </label>
-            <button type="button" class="text action" id="logCopy">复制</button>
-            <button type="button" class="text action" id="logClear">清空</button>
+            <button type="button" class="text" id="logCopy">复制</button>
+            <button type="button" class="text" id="logClear">清空</button>
           </div>
         </div>
         <div class="log-box" id="logBox"></div>
@@ -2157,7 +2157,7 @@ function confirmModalDialog(title, message, okLabel, danger = true) {
       <div class="ebar">
         <div class="ebar-left"></div>
         <div class="ebar-right">
-          <button type="button" class="text action" id="cfmCancel">${esc(t('取消'))}</button>
+          <button type="button" class="text" id="cfmCancel">${esc(t('取消'))}</button>
           <button type="button" class="text ${danger ? 'danger-fill' : 'primary'}" id="cfmOk">${esc(okLabel)}</button>
         </div>
       </div>`,
@@ -2575,7 +2575,7 @@ function renderSettings() {
       `<div class="sub">${esc(t('所有连接配置共享同一 SOCKS5 / HTTP 监听端口，切换 VPN 时无需改上游代理配置。'))}</div>`,
       `<div class="form-inline" style="gap:6px;flex:none">
         <input type="text" class="field-in mono" id="setListenAddr" style="width:176px" value="${esc(c.listen_addr || '127.0.0.1:10808')}">
-        <button type="button" class="text action" id="setListenSave">${esc(t('应用'))}</button>
+        <button type="button" class="text" id="setListenSave">${esc(t('应用'))}</button>
       </div>`),
   ].filter(Boolean);
 
@@ -2615,7 +2615,7 @@ function renderSettings() {
           }
           if (us === 'ready' && state.update?.waiting) {
             return `<button type="button" class="text primary sm" id="aboutInstallNowBtn">${esc(t('立即重启'))}</button>
-              <button type="button" class="text action sm" id="aboutCancelWaitBtn">${esc(t('取消'))}</button>`;
+              <button type="button" class="text sm" id="aboutCancelWaitBtn">${esc(t('取消'))}</button>`;
           }
           if (us === 'ready') {
             return `<button type="button" class="text primary sm" id="aboutInstallUpdate">${esc(state.update.can_replace ? t('重启更新') : t('打开安装包'))}</button>`;
@@ -2630,15 +2630,15 @@ function renderSettings() {
             return `<button type="button" class="text soft-accent sm" id="aboutDownloadBtn">${esc(t('重试下载'))}</button>`;
           }
           const checking = state.updateCheck.checking || us === 'checking';
-          return `<button type="button" class="text action sm" id="aboutCheckUpdate" ${checking ? 'disabled' : ''}>${esc(checking ? t('检查中...') : t('检查'))}</button>`;
+          return `<button type="button" class="text sm" id="aboutCheckUpdate" ${checking ? 'disabled' : ''}>${esc(checking ? t('检查中...') : t('检查'))}</button>`;
         })()}
         ${!isWeb && !['ready', 'downloading', 'found', 'available'].includes(state.update?.state || '')
-          ? `<button type="button" class="text action sm app-only" id="aboutRestartBtn">${esc(t('仅重启'))}</button>`
+          ? `<button type="button" class="text sm app-only" id="aboutRestartBtn">${esc(t('仅重启'))}</button>`
           : ''}
       </div>`),
     prefRow('', '更新内容 whats new changelog release notes 版本说明', t('更新内容'),
       `<div class="sub">${esc(t('自上次更新以来的版本说明'))}</div>`,
-      `<button type="button" class="text action sm" id="aboutWhatsNewBtn">${esc(t('打开'))}</button>`),
+      `<button type="button" class="text sm" id="aboutWhatsNewBtn">${esc(t('打开'))}</button>`),
     prefRow('', '何时显示更新内容 when to show whats new 更新前 更新后 不显示', t('何时显示更新内容'),
       `<div class="sub">${esc(t('选择在更新前确认或更新后自动展示版本说明。'))}</div>`,
       `<button type="button" class="pick-btn" id="aboutWhatsNewWhenPick" aria-haspopup="menu" aria-expanded="false">
@@ -2649,7 +2649,7 @@ function renderSettings() {
         ? `<div class="sub say">${esc(t('已暂隐 3 天'))}</div>`
         : `<div class="sub">${esc(t('有新版本时在顶栏显示更新按钮'))}</div>`,
       `<div class="pref-val">
-        ${pillQuiet ? `<button type="button" class="text action sm" id="aboutShowPillAgain">${esc(t('重新显示'))}</button>` : ''}
+        ${pillQuiet ? `<button type="button" class="text sm" id="aboutShowPillAgain">${esc(t('重新显示'))}</button>` : ''}
         ${renderSegsHTML('set-update-pill', [
           { value: '0', label: t('关闭') },
           { value: '1', label: t('开启') },
@@ -2699,7 +2699,7 @@ function renderSettings() {
       `<div class="pref-val">
         <code class="val-txt" title="${esc(ab.config_dir || ab.config_dir_display)}">${esc(ab.config_dir_display)}</code>
         <button type="button" class="icon" id="aboutCopyDir" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
-        ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutOpenDir">${esc(t('打开'))}</button>` : ''}
+        ${!isWeb ? `<button type="button" class="text sm app-only" id="aboutOpenDir">${esc(t('打开'))}</button>` : ''}
       </div>`),
     prefRow('', '日志 logs diagnostic app.log 日志 文件', t('日志'),
       `<div class="sub">${esc(t('Vane 运行与排障日志，反馈问题时可附上'))}</div>`,
@@ -2707,17 +2707,17 @@ function renderSettings() {
         ? `<div class="pref-val">
             <code class="val-txt" title="${esc(ab.log_path)}">${esc(ab.log_path_display || ab.log_path)}</code>
             <button type="button" class="icon" id="aboutCopyLogPath" title="${esc(t('复制'))}" style="width:24px;height:24px">${ICONS.copy}</button>
-            ${!isWeb ? `<button type="button" class="text action sm app-only" id="aboutOpenLogDir">${esc(t('打开'))}</button>` : ''}
+            ${!isWeb ? `<button type="button" class="text sm app-only" id="aboutOpenLogDir">${esc(t('打开'))}</button>` : ''}
           </div>`
         : `<div class="pref-val">
             <span class="val-txt">${esc(t('已记录 {n} 条', { n: ab.log_count }))}</span>
-            <button type="button" class="text action sm" id="aboutViewLogs">${esc(t('查看'))}</button>
-            <button type="button" class="text action sm" id="aboutCopyLogs">${esc(t('复制'))}</button>
+            <button type="button" class="text sm" id="aboutViewLogs">${esc(t('查看'))}</button>
+            <button type="button" class="text sm" id="aboutCopyLogs">${esc(t('复制'))}</button>
           </div>`),
     prefRow('', '内存占用 memory usage rss 内存', t('内存占用'), '',
       `<div class="pref-val">
         <code class="val-txt" id="aboutMemVal">${esc(memText)}</code>
-        <button type="button" class="text action sm" id="aboutRefreshMem">${esc(t('刷新'))}</button>
+        <button type="button" class="text sm" id="aboutRefreshMem">${esc(t('刷新'))}</button>
       </div>`),
     prefRow('', '本地代理地址 proxy address gateway 地址 端口', t('本地代理地址'),
       `<div class="sub">${esc(t('供终端或上游代理工具接入的地址'))}</div>`,
@@ -2729,16 +2729,16 @@ function renderSettings() {
       `<div class="sub">${esc(t('下载、文档与更新说明'))}</div>`,
       `<div class="pref-val">
         <span class="val-txt">github.com/vvard3n/Vane</span>
-        <button type="button" class="text action sm" id="aboutOpenRepo">${esc(t('打开'))}</button>
+        <button type="button" class="text sm" id="aboutOpenRepo">${esc(t('打开'))}</button>
       </div>`),
     prefRow('', '开源许可 license open source mit 协议', t('开源许可'),
       `<div class="sub">${esc(t('Vane 所用代码和组件的许可声明'))}</div>`,
       `<div class="pref-val">
         <span class="val-txt">${esc(ab.license || 'MIT')}</span>
-        <button type="button" class="text action sm" id="aboutOpenLicense">${esc(t('查看'))}</button>
+        <button type="button" class="text sm" id="aboutOpenLicense">${esc(t('查看'))}</button>
       </div>`),
     prefRow('', '反馈问题 issue bug feedback 反馈', t('反馈问题'), '',
-      `<button type="button" class="text action sm" id="aboutOpenIssues">${esc(t('打开'))}</button>`),
+      `<button type="button" class="text sm" id="aboutOpenIssues">${esc(t('打开'))}</button>`),
     !isWeb ? prefRow('', '退出 vane quit exit 关闭 退出', t('退出 Vane'),
       `<div class="sub">${esc(t('关闭当前应用并停止本地混合代理，同时还原已接管的系统代理。'))}</div>`,
       `<button type="button" class="text danger sm app-only" id="setQuitBtn">${ICONS.power}<span>${esc(t('退出'))}</span></button>`, { cls: 'app-only' }) : '',
@@ -3309,10 +3309,10 @@ function renderPanel(force = false) {
         </div>
         <div class="panel-pwd-row">
           <input type="${state.panelPwdPlain ? 'text' : 'password'}" class="field-in" id="panelPwdInput" placeholder="${esc(t('输入或粘贴新密码'))}" value="${esc(state.panelPwdVal)}" style="height:26px;font-size:12px">
-          <button type="button" class="text action sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
+          <button type="button" class="text sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
         </div>
         <div class="panel-pwd-acts">
-          <button type="button" class="text action sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('仅保存'))}</button>
+          <button type="button" class="text sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('仅保存'))}</button>
           <button type="button" class="text primary sm" id="panelPwdSaveConn" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('保存并重连'))}</button>
           <span style="flex:1"></span>
           <button type="button" class="text sm" id="panelPwdCancel">${esc(t('取消'))}</button>
@@ -3740,11 +3740,11 @@ function openQuickPasswordModal(initialProfileID) {
         <div style="display:flex;flex-direction:column;gap:7px">
           <div style="display:flex;align-items:center;justify-content:space-between">
             <span style="font-size:12px;font-weight:500;color:var(--fg-2)">新密码</span>
-            <button type="button" class="text action sm" id="qpPaste">${ICONS.clipboard}<span>从剪贴板粘贴</span></button>
+            <button type="button" class="text sm" id="qpPaste">${ICONS.clipboard}<span>从剪贴板粘贴</span></button>
           </div>
           <div class="form-inline">
             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="qpInput" placeholder="输入或粘贴今日新密码（回车立即提交）" value="${esc(pwdVal)}">
-            <button type="button" class="text action icon-only" id="qpEye" title="${showPwd ? '隐藏' : '显示'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+            <button type="button" class="text icon-only" id="qpEye" title="${showPwd ? '隐藏' : '显示'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
           </div>
           <div class="form-err" id="qpErr"></div>
         </div>
@@ -3759,7 +3759,7 @@ function openQuickPasswordModal(initialProfileID) {
         }
       </div>
       <div class="ebar">
-        <button type="button" class="text action" id="qpCancel">取消</button>
+        <button type="button" class="text" id="qpCancel">取消</button>
         <button type="button" class="text primary" id="qpSubmit">${isAct && reconnect ? '保存并立即重连' : '保存密码'}</button>
       </div>
     `;
@@ -3964,7 +3964,7 @@ function openProfileEditorModal(draft, isNew) {
                         <div class="detail-field">
                           <div class="form-inline">
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in mono" id="peCookie" placeholder="粘贴 webvpn Cookie 值" value="${esc(draft.cookie || '')}">
-                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏内容' : '显示内容'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                            <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏内容' : '显示内容'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
                           <span class="detail-hint">适用于企业 SSO / SAML / 2FA 登录后提取的 webvpn Cookie。</span>
                         </div>`
@@ -3976,7 +3976,7 @@ function openProfileEditorModal(draft, isNew) {
                         <div class="detail-field">
                           <div class="form-inline">
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="AnyConnect 密码" value="${esc(draft.password || '')}">
-                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                            <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
                           ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
@@ -4001,7 +4001,7 @@ function openProfileEditorModal(draft, isNew) {
                         <div class="detail-field">
                           <div class="form-inline">
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="IKEv2 密码" value="${esc(draft.password)}">
-                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                            <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
                           ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
@@ -4009,7 +4009,7 @@ function openProfileEditorModal(draft, isNew) {
                         <div class="detail-field">
                           <div class="form-inline">
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePsk" placeholder="Pre-Shared Key" value="${esc(draft.psk)}">
-                            <button type="button" class="text action icon-only" id="peEye" title="${showPwd ? '隐藏密钥' : '显示密钥'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
+                            <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏密钥' : '显示密钥'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
                         </div>`
                  }`
@@ -4019,7 +4019,7 @@ function openProfileEditorModal(draft, isNew) {
           <div class="detail-field">
             <div class="form-inline">
               <input type="text" class="field-in mono" id="peCA" placeholder="留空使用系统根证书" value="${esc(draft.ca_cert_path)}">
-              <button type="button" class="text action app-only" id="pePickCA">选择...</button>
+              <button type="button" class="text app-only" id="pePickCA">选择...</button>
             </div>
           </div>
 
@@ -4031,7 +4031,7 @@ function openProfileEditorModal(draft, isNew) {
               <button type="button" class="pick-btn" id="peIfPick">
                 <span>${esc(draft.outbound_interface ? ifaceLabel(draft.outbound_interface) : '自动（跟随系统默认路由）')}</span>${ICONS.chevDown}
               </button>
-              <button type="button" class="text action icon-only" id="peRefreshIf" title="刷新网卡">${ICONS.refresh}</button>
+              <button type="button" class="text icon-only" id="peRefreshIf" title="刷新网卡">${ICONS.refresh}</button>
             </div>
           </div>
 
@@ -4634,7 +4634,7 @@ function openUpdateModal(u) {
       <div class="upd-notes">${esc(notesText)}</div>
     </div>
     <div class="dialog-foot">
-      <button type="button" class="text action" data-upd-cancel>${esc(t('稍后'))}</button>
+      <button type="button" class="text" data-upd-cancel>${esc(t('稍后'))}</button>
       <button type="button" class="text primary" data-upd-go>${esc(primaryLabel)}</button>
     </div>
   `;

@@ -145,9 +145,8 @@
    - 4 列等宽网格（`grid-template-columns: repeat(4, 1fr)`）位于**单一 `.list` 容器内**，单元格 `.kpi` 通过 `box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line)` 绘制 1px 细分割线，严禁拆成 4 个悬浮小方块。
 3. **按钮层级（`.text`）**：
    - **主按钮（`.text.primary`）**：`background: var(--accent); color: var(--accent-fg); font-weight: 500; height: 27px; padding: 0 11px; border-radius: 7px;`；每块区域最多 1 个主按钮。
-   - **次级弹窗风格按钮（`.text.action`）**：`height: 27px; padding: 0 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg-2); box-shadow: 0 1px 1px rgba(0,0,0,.04); border-radius: 7px;`（macOS Pop-up Button 质感）。
-   - **危险按钮（`.text.danger` / `.text.danger-fill`）**：默认次级描边或柔和红底，hover 显露 `--red` + `--red-soft`；断开/删除主确认使用 `--confirm-fill` + `--confirm-fg`。
-   - **静谧文字按钮（`.text`）**：透明底，hover 出现 `--pill` 底色。
+   - **静谧次级按钮（`.text`，默认）**：透明底、无边框、`color: var(--ctl-fg); height: 27px; padding: 0 9px; border-radius: 7px;`；hover 出现 `var(--pill)` 浅灰圆角胶囊底色与 `var(--fg)` 主字色，active 使用 `var(--pill-hover)`。不再使用带边框白底的 `.text.action`（边框仅保留给 `.pick-btn` 下拉选择器与输入框）。
+   - **危险按钮（`.text.danger` / `.text.danger-fill`）**：`.text.danger` 默认无边框透明红字，hover 出现 `var(--red-soft)` 底色；`.text.danger-text` 默认灰字 hover 变红底红字；断开/删除主确认使用 `.text.danger-fill`（`--confirm-fill` + `--confirm-fg` 实心红底）。
    - **图标按钮（`.icon`）**：`26 × 26px`、`border-radius: 7px`、`color: var(--muted)`，hover/激活显露 `--pill`。
 4. **分段控制器（`.segs`）**：
    - 轨道 `padding: 2px; border-radius: 7px; background: var(--pill);`；选项 `.opt` 高度 `22px`、`padding: 0 10px`、`font-size: 12px`；激活项白底滑块（深色为 `rgba(255,255,255,.15)`）配 `--seg-edge`。

@@ -428,7 +428,7 @@ body.panel .row { min-height: 38px; padding: 7px 11px; gap: 9px; }
 .label { font-size: 11.5px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .04em; color: var(--muted); }
 .page-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
 
-/* Buttons (Magpie pop-up button aesthetics) */
+/* Buttons (quiet hover pill style aligned with Magpie) */
 .text {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   font-size: 12px; color: var(--ctl-fg); height: 27px; padding: 0 9px;
@@ -436,18 +436,15 @@ body.panel .row { min-height: 38px; padding: 7px 11px; gap: 9px; }
   transition: background .12s, color .12s, border-color .12s, filter .12s;
 }
 .text:hover:not(:disabled) { color: var(--fg); background: var(--pill); }
+.text:active:not(:disabled) { background: var(--pill-hover); }
 .text:disabled { opacity: .48; pointer-events: none; }
-.text.action {
-  border: 1px solid var(--line); background: var(--card); color: var(--fg-2);
-  box-shadow: 0 1px 1px rgba(0, 0, 0, .04);
-}
-.text.action:hover:not(:disabled) { border-color: var(--muted); background: var(--card-2); color: var(--fg); }
 .text.primary { color: var(--accent-fg); background: var(--accent); font-weight: 500; }
 .text.primary:hover:not(:disabled) { color: var(--accent-fg); background: var(--accent); filter: brightness(1.07); }
 .text.soft-accent { color: var(--accent); background: var(--accent-soft); font-weight: 500; }
 .text.soft-accent:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--accent-soft)); }
-.text.danger { border: 1px solid var(--line); background: var(--card); color: var(--red); }
-.text.danger:hover:not(:disabled) { border-color: color-mix(in srgb, var(--red) 40%, transparent); background: var(--red-soft); color: var(--red); }
+.text.danger { color: var(--red); }
+.text.danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); }
+.text.danger:active:not(:disabled) { background: color-mix(in srgb, var(--red) 16%, var(--red-soft)); }
 .text.danger-fill { color: var(--confirm-fg); background: var(--confirm-fill); font-weight: 500; }
 .text.danger-fill:hover:not(:disabled) { color: var(--confirm-fg); background: var(--confirm-fill); filter: brightness(1.07); }
 .text.icon-only { width: 27px; padding: 0; }
@@ -740,7 +737,6 @@ body.panel .row { min-height: 38px; padding: 7px 11px; gap: 9px; }
 .rule-tbl-foot .grow { flex: 1; }
 .rule-tbl-btn { min-width: 34px; padding: 0; border-radius: 6px; }
 .rule-tbl-btn.del:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--red) 40%, transparent);
   background: var(--red-soft);
   color: var(--red);
 }
@@ -1333,6 +1329,10 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
   box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .12);
   animation: pop-in .18s var(--ease-out);
 }
+.modal .dialog > .editor {
+  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0; max-height: 100%;
+}
 .modal .dialog.narrow { width: min(440px, 100%); }
 .modal.detail-modal {
   top: var(--top-h);
@@ -1634,14 +1634,17 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .set-hint > p + p { margin-top: 4px; }
 
 /* What's New & Update Changelog Modal (aligned with Magpie .whatsnew) */
-.modal .dialog.wn-outlined { width: min(760px, 100%); container-type: inline-size; }
+.modal .dialog.wn-outlined { width: min(820px, 100%); container-type: inline-size; }
+.whatsnew .ebar { justify-content: space-between; }
 .whatsnew .wn-rel { min-width: 0; }
 .whatsnew .wn-rel + .wn-rel { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-2); }
 .whatsnew .wn-ver { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; }
 .whatsnew .wn-ver b { font-weight: calc(600 + var(--ui-shift, 0)); }
 .whatsnew .wn-notes { font-size: 12.5px; line-height: 1.55; color: var(--fg-2); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-.whatsnew .wn-h { margin: 10px 0 4px; font-size: 12px; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); }
-.whatsnew .wn-h1, .whatsnew .wn-h2 { font-size: 12.5px; }
+.whatsnew .wn-notes .wn-h { display: flex; align-items: baseline; gap: 6px; margin: 10px 0 4px; font-size: 12px; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); }
+.whatsnew .wn-notes .wn-h1, .whatsnew .wn-notes .wn-h2 { font-size: 12.5px; margin-top: 14px; }
+.whatsnew .wn-notes .wn-h3, .whatsnew .wn-notes .wn-h4 { font-size: 12px; margin: 10px 0 4px; color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); }
+.whatsnew .wn-notes .wn-n { font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; }
 .whatsnew .wn-notes ul { margin: 2px 0; padding-left: 18px; }
 .whatsnew .wn-notes li + li { margin-top: 3px; }
 .whatsnew .wn-notes p { margin: 4px 0; }
@@ -1654,8 +1657,6 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .whatsnew .wn-tbl .wn-al-center { text-align: center; }
 .whatsnew .wn-merged li.wn-tli { list-style: none; }
 .whatsnew .wn-span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
-.whatsnew .wn-merged .wn-h { display: flex; align-items: baseline; gap: 6px; margin-top: 14px; }
-.whatsnew .wn-merged .wn-n { font-size: 11px; font-weight: calc(500 + var(--ui-shift, 0)); color: var(--muted); font-variant-numeric: tabular-nums; }
 .whatsnew .wn-v { margin-left: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .whatsnew .wn-notes code { font: 11.5px/1.4 var(--code); padding: 0 4px; border-radius: 4px; background: var(--pill); }
 .whatsnew .wn-link { color: var(--accent); text-decoration: none; }
@@ -1674,19 +1675,21 @@ body.panel footer.foot { position: fixed; left: 0; right: 0; bottom: 8px; displa
 .whatsnew .wn-pin-k { flex: none; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); }
 .whatsnew .wn-pin-a { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--muted); }
 .whatsnew .wn-pin-a::before { content: "\203A"; margin: 0 6px; }
-.whatsnew > .wn-toc { display: none; overflow-y: auto; overscroll-behavior: contain; padding: 10px 8px; border-right: 1px solid var(--line-2); }
+.whatsnew > .wn-toc { display: none; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 8px; border-right: 1px solid var(--line-2); }
 @container (min-width: 640px) {
-  .modal .editor.whatsnew.wn-outlined { display: grid; grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+  .modal .editor.whatsnew.wn-outlined { display: grid; grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; flex: 1 1 auto; min-height: 0; }
   .modal .editor.whatsnew.wn-outlined > * { grid-column: 1 / -1; }
-  .modal .editor.whatsnew.wn-outlined > .ebody { grid-column: 2; grid-row: 2; }
-  .modal .editor.whatsnew.wn-outlined > .wn-toc { display: flex; flex-direction: column; gap: 2px; grid-column: 1; grid-row: 2; }
+  .modal .editor.whatsnew.wn-outlined > .ebody { grid-column: 2; grid-row: 2; min-height: 0; }
+  .modal .editor.whatsnew.wn-outlined > .wn-toc { display: flex; flex-direction: column; gap: 2px; grid-column: 1; grid-row: 2; min-height: 0; }
   .whatsnew .wn-pin { display: none; }
 }
 .whatsnew .wn-toc-i {
   display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px; border-radius: 6px;
   text-align: left; font-size: 12px; color: var(--fg-2); background: transparent;
 }
+.whatsnew .wn-toc-i:not(.wn-toc-sub):not(:first-child) { margin-top: 6px; }
 .whatsnew .wn-toc-i:hover { background: var(--pill); color: var(--fg); }
+.whatsnew .wn-toc-i.wn-in { color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); }
 .whatsnew .wn-toc-i.on { background: var(--sel); color: var(--fg); font-weight: calc(500 + var(--ui-shift, 0)); }
 .whatsnew .wn-toc-i.wn-toc-sub { padding-left: 18px; color: var(--muted); }
 .whatsnew .wn-toc-t { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

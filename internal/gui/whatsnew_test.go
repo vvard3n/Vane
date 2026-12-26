@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vane/internal/config"
@@ -102,5 +103,54 @@ func TestWhatsNewLifecycleAndSuppression(t *testing.T) {
 	}
 	if len(res.Releases) != 3 {
 		t.Fatalf("expected 3 releases for last=10, got %d", len(res.Releases))
+	}
+}
+
+func TestQuietButtonsAndWhatsNewOutlineAssets(t *testing.T) {
+	cssBytes, err := embeddedAssets.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatalf("read assets/app.css: %v", err)
+	}
+	appJSBytes, err := embeddedAssets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read assets/app.js: %v", err)
+	}
+	wnJSBytes, err := embeddedAssets.ReadFile("assets/whatsnew.js")
+	if err != nil {
+		t.Fatalf("read assets/whatsnew.js: %v", err)
+	}
+
+	css := string(cssBytes)
+	appJS := string(appJSBytes)
+	wnJS := string(wnJSBytes)
+
+	if strings.Contains(appJS, "text action") {
+		t.Fatalf("assets/app.js must not use legacy 'text action' button class")
+	}
+	if strings.Contains(wnJS, "text action") {
+		t.Fatalf("assets/whatsnew.js must not use legacy 'text action' button class")
+	}
+	if strings.Contains(css, ".text.action") {
+		t.Fatalf("assets/app.css must not define legacy '.text.action' rule")
+	}
+	for _, want := range []string{
+		".modal .dialog > .editor",
+		".whatsnew .ebar",
+		".whatsnew .wn-notes .wn-h",
+		".whatsnew .wn-notes .wn-n",
+		".whatsnew .wn-toc-i.wn-in",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("assets/app.css missing expected rule %q", want)
+		}
+	}
+	for _, want := range []string{
+		"export function groupMergedReleases(",
+		"const areas =",
+		"body.prepend(pin);",
+	} {
+		if !strings.Contains(wnJS, want) {
+			t.Fatalf("assets/whatsnew.js missing expected implementation %q", want)
+		}
 	}
 }

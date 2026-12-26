@@ -10,10 +10,20 @@ const NOTE_HEADINGS = {
   'New features': '新功能',
   Improvements: '改进',
   'Performance Improvements': '性能改进',
-  'Bug Fixes': '修复',
+  'Bug Fixes': '错误修复',
   Security: '安全',
   Changes: '变更',
   Documentation: '文档',
+  Routing: '路由',
+  Tunnel: '隧道',
+  Proxy: '代理',
+  Rules: '规则',
+  Settings: '设置',
+  Interface: '界面',
+  UI: '界面',
+  GUI: '界面',
+  Tray: '托盘',
+  Updates: '更新',
 };
 
 function el(tag, cls, text) {
@@ -158,20 +168,42 @@ function noteBlocks(md, isWeb) {
       box.append(inlineMD(el('p'), line.trim(), isWeb));
     }
   }
+  const children = [...box.children];
+  for (let i = 0; i < children.length; i++) {
+    const h = children[i];
+    if (!h.classList.contains('wn-h1') && !h.classList.contains('wn-h2')) continue;
+    let count = 0;
+    for (let j = i + 1; j < children.length; j++) {
+      const n = children[j];
+      if (n.classList.contains('wn-h1') || n.classList.contains('wn-h2')) break;
+      if (n.tagName === 'UL') count += n.querySelectorAll(':scope > li').length;
+    }
+    if (count > 0) h.append(el('span', 'wn-n', String(count)));
+  }
   return box;
 }
 
-function mergedNotes(releases, total, isWeb) {
-  const secs = new Map();
-  for (const r of releases) {
-    const of = (k) => secs.get(k) || secs.set(k, []).get(k);
-    let sec = null;
+export function groupMergedReleases(releases) {
+  const kinds = new Map();
+  const getKind = (name) => {
+    if (!kinds.has(name)) kinds.set(name, { direct: [], areas: new Map() });
+    return kinds.get(name);
+  };
+  const getArea = (kindObj, name) => {
+    if (!kindObj.areas.has(name)) kindObj.areas.set(name, []);
+    return kindObj.areas.get(name);
+  };
+
+  for (const r of releases || []) {
+    let kind = null;
+    let area = null;
     let li = null;
     let lead = null;
     const put = (text) => {
-      sec ??= of(t('变更'));
-      li = sec.some((b) => b.text === text) ? null : { text, v: r.version };
-      if (li) sec.push(li);
+      kind ??= getKind(t('变更'));
+      const bucket = area ? getArea(kind, area) : kind.direct;
+      li = bucket.some((b) => b.text === text) ? null : { text, v: r.version };
+      if (li) bucket.push(li);
     };
     const lines = String(r.notes || '').split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -180,7 +212,14 @@ function mergedNotes(releases, total, isWeb) {
       const b = /^\s*[-*+]\s+(.*)$/.exec(line);
       let tb;
       if (h) {
-        sec = of(tHeading(h[2]));
+        const level = h[1].length;
+        const name = tHeading(h[2]);
+        if (level <= 2 || !kind) {
+          kind = getKind(name);
+          area = null;
+        } else {
+          area = name;
+        }
         li = lead = null;
       } else if (b) {
         put(b[1]);
@@ -206,10 +245,38 @@ function mergedNotes(releases, total, isWeb) {
       }
     }
   }
+
   const rank = (k) => {
     const i = NOTE_ORDER.findIndex((o) => tHeading(o) === k);
     return i < 0 ? NOTE_ORDER.length : i;
   };
+
+  return [...kinds]
+    .map(([name, data]) => {
+      const areas = [...data.areas]
+        .filter(([, items]) => items.length > 0)
+        .map(([areaName, items]) => ({ name: areaName, items }));
+      const count = data.direct.length + areas.reduce((sum, a) => sum + a.items.length, 0);
+      return { name, count, direct: data.direct, areas };
+    })
+    .filter((g) => g.count > 0)
+    .sort((a, b) => rank(a.name) - rank(b.name));
+}
+
+function renderMergedList(items, isWeb) {
+  const list = el('ul');
+  for (const it of items) {
+    const e = it.alone ? el('li', 'wn-tli') : inlineMD(el('li'), it.text, isWeb);
+    if (!it.alone) e.append(el('span', 'wn-v', 'v' + it.v));
+    if (it.table) e.append(noteTable(it.table, isWeb));
+    if (it.alone) e.append(el('span', 'wn-v', 'v' + it.v));
+    list.append(e);
+  }
+  return list;
+}
+
+function mergedNotes(releases, total, isWeb) {
+  const groups = groupMergedReleases(releases);
   const box = el('div', 'wn-notes wn-merged');
   const vs = releases.map((r) => r.version);
   const span =
@@ -217,24 +284,20 @@ function mergedNotes(releases, total, isWeb) {
       ? t('共 {n} 个版本 · 展示最新 {m} 个，v{from} – v{to}', { n: total, m: vs.length, from: vs.at(-1), to: vs[0] })
       : t('共 {n} 个版本 · v{from} – v{to}', { n: vs.length, from: vs.at(-1), to: vs[0] });
   box.append(el('div', 'wn-span', span));
-  for (const [k, items] of [...secs].filter(([, x]) => x.length).sort((a, b) => rank(a[0]) - rank(b[0]))) {
+  for (const g of groups) {
     const h = el('div', 'wn-h wn-h2');
-    h.append(k, el('span', 'wn-n', String(items.length)));
+    h.append(g.name, el('span', 'wn-n', String(g.count)));
     box.append(h);
-    const list = el('ul');
-    for (const it of items) {
-      const e = it.alone ? el('li', 'wn-tli') : inlineMD(el('li'), it.text, isWeb);
-      if (!it.alone) e.append(el('span', 'wn-v', 'v' + it.v));
-      if (it.table) e.append(noteTable(it.table, isWeb));
-      if (it.alone) e.append(el('span', 'wn-v', 'v' + it.v));
-      list.append(e);
+    if (g.direct.length) box.append(renderMergedList(g.direct, isWeb));
+    for (const a of g.areas) {
+      box.append(el('div', 'wn-h wn-h3', a.name));
+      box.append(renderMergedList(a.items, isWeb));
     }
-    box.append(list);
   }
   return box;
 }
 
-const WN_LONG = { groups: 5, lines: 14 };
+const WN_LONG = { groups: 2, lines: 6 };
 function attachOutline(dialog) {
   const ed = dialog.querySelector('.whatsnew');
   const body = ed?.querySelector(':scope > .ebody');
@@ -305,7 +368,7 @@ function attachOutline(dialog) {
   const pinIn = el('div');
   pin.setAttribute('aria-hidden', 'true');
   pin.append(pinIn);
-  ed.querySelector(':scope > .ehead')?.after(pin);
+  body.prepend(pin);
   body.before(nav);
 
   const read = () => {
@@ -405,7 +468,7 @@ export function openWhatsNewModal({ releases = [], auto = false, failed = false,
         sec.append(el('p', 'wn-msg', failed ? t('未能加载更新说明') : t('暂无更新说明。')));
         const acts = el('div', 'wn-acts');
         if (failed && onRetry) {
-          const again = el('button', 'text action sm', t('重试'));
+          const again = el('button', 'text sm', t('重试'));
           again.addEventListener('click', () => {
             again.disabled = true;
             onRetry();
@@ -470,7 +533,7 @@ export function openUpdateConfirmModal(u, notesData, { isWeb = false, onConfirm,
     <div class="ebar">
       <div class="ebar-left"></div>
       <div class="ebar-right">
-        <button type="button" class="text action" id="wnAskLater">${esc(t('稍后'))}</button>
+        <button type="button" class="text" id="wnAskLater">${esc(t('稍后'))}</button>
         <button type="button" class="text primary" id="wnAskGo">${esc(primaryLabel)}</button>
       </div>
     </div>
