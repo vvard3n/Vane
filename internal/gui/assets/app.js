@@ -38,7 +38,7 @@ const VIEWS = {
 };
 
 const state = {
-  meta: { version: '1.1.0', os: 'darwin', mode: 'desktop', on_top: false },
+  meta: { version: '1.2.0', os: 'darwin', mode: 'desktop', on_top: false },
   view: params.get('view') || 'activity',
   visible: true,
   busy: false,

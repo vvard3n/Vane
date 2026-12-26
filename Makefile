@@ -1,6 +1,6 @@
 GO := $(shell which go 2>/dev/null || echo /opt/homebrew/bin/go)
 APP_NAME := Vane
-VERSION ?= 1.1.0
+VERSION ?= 1.2.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 TAGS := production
 DIST_APP := dist/$(APP_NAME).app
