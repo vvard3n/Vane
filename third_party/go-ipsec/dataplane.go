@@ -73,13 +73,17 @@ func (c *Client) startWorkers(sess *session.Session) {
 	sess.SetDataPlane(c)
 	inbox := make(chan []byte, 16)
 
-	onDead := c.signalDeath
+	onDead := func() {
+		c.connected.Store(false)
+		c.signalDeath()
+	}
 	if !c.cfg.autoReconnectEnabled() {
 		// Close must run off the driver goroutine (its mgr.Wait would deadlock
 		// waiting on the very goroutine invoking onDead). Log the teardown and
 		// any error: with auto-reconnect off this is the only trace of a dead
 		// peer — the caller otherwise just starts seeing net.ErrClosed.
 		onDead = func() {
+			c.connected.Store(false)
 			go func() {
 				c.cfg.Logger.Warn("IKE SA declared dead, tearing the client down (auto-reconnect disabled)")
 				if err := c.Close(); err != nil {
@@ -110,6 +114,9 @@ func (c *Client) startWorkers(sess *session.Session) {
 	start("ike-driver", func(ctx context.Context) { sess.Driver(ctx, inbox, onDead) })
 	if c.cfg.KeepAlive > 0 {
 		start("nat-keepalive", c.keepaliveLoop)
+	}
+	if !c.isClosing() {
+		c.connected.Store(true)
 	}
 }
 

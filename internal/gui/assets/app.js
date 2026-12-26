@@ -993,11 +993,14 @@ function patchActivityLive(root) {
           : recents
               .map((r) => {
                 const isVPN = r.route === 'VPN';
-                const badgeText = isVPN ? (r.via || r.route) : r.route;
+                const isFallback = !isVPN && String(r.reason || '').startsWith('fallback:direct');
+                const badgeCls = isVPN ? 'accent' : isFallback ? 'amber' : '';
+                const badgeText = isVPN ? (r.via || r.route) : isFallback ? t('降级直连') : r.route;
+                const badgeTitle = r.reason ? `${badgeText} · ${r.reason}` : badgeText;
                 const tot = (r.bytes_up || 0) + (r.bytes_down || 0);
                 return `<div class="req-row">
                   <code class="req-time">${esc(r.timestamp)}</code>
-                  <span class="badge sq mono req-via ${isVPN ? 'accent' : ''}" title="${esc(badgeText)}">${esc(badgeText)}</span>
+                  <span class="badge sq mono req-via ${badgeCls}" title="${esc(badgeTitle)}">${esc(badgeText)}</span>
                   <code class="req-host${r.status === 'error' ? ' err' : ''}">${esc(r.host)}:${esc(r.port)}</code>
                   ${r.status === 'active' ? '<i class="live-dot" title="活跃连接"></i>' : ''}
                   <code class="req-bytes">${esc(formatBytes(tot))}</code>
@@ -1274,6 +1277,7 @@ function renderConnection() {
         outbound_interface: p.outbound_interface,
         iface: ifaceLabel(p.outbound_interface),
         fresh: passwordFreshness(p.password_updated_at).label,
+        fallback_direct: !!p.fallback_direct,
         state: cs.state,
         local_ip: cs.local_ip || '',
         last_error: cs.last_error || '',
@@ -1331,6 +1335,7 @@ function renderConnection() {
                       }
                       <span class="badge sq mono">${esc(protocolLabel(proto))}</span>
                       <span class="badge sq mono">${esc(authBadge)}</span>
+                      ${p.fallback_direct ? `<span class="badge sq">${esc(t('断开直连'))}</span>` : ''}
                       ${supportsPwd ? `<span class="badge sq ${fresh.isToday ? 'green' : 'amber'}">${esc(fresh.label)}</span>` : ''}
                     </div>
                     <div class="sub mono">${esc(subParts.join(' · '))}</div>
@@ -1374,6 +1379,7 @@ function renderConnection() {
       outbound_interface: activeProfile()?.outbound_interface || '',
       dns_override: '',
       auto_reconnect: true,
+      fallback_direct: false,
     }, true);
   });
 
@@ -4049,6 +4055,11 @@ function openProfileEditorModal(draft, isNew) {
               <span>断线自动重连</span>
             </div>
             <div class="detail-check">
+              <button type="button" class="lib-switch sm${draft.fallback_direct ? ' on' : ''}" id="peFallbackDirect" role="switch" aria-checked="${!!draft.fallback_direct}" aria-label="${esc(t('未连接时降级直连'))}"><i></i></button>
+              <span>${esc(t('未连接时降级直连'))}</span>
+            </div>
+            <span class="detail-hint">${esc(t('仅此连接未连接时将命中流量降级为直连；已连接后请求失败不会降级。'))}</span>
+            <div class="detail-check">
               <button type="button" class="lib-switch sm${draft.request_ipv6 ? ' on' : ''}" id="peIPv6" role="switch" aria-checked="${!!draft.request_ipv6}" aria-label="请求 IPv6"><i></i></button>
               <span>请求 IPv6</span>
             </div>
@@ -4258,6 +4269,9 @@ function openProfileEditorModal(draft, isNew) {
     });
     dlg.querySelector('#peAutoRec')?.addEventListener('click', () => {
       syncInputs(); draft.auto_reconnect = !draft.auto_reconnect; renderBody(dlg);
+    });
+    dlg.querySelector('#peFallbackDirect')?.addEventListener('click', () => {
+      syncInputs(); draft.fallback_direct = !draft.fallback_direct; renderBody(dlg);
     });
     dlg.querySelector('#peIPv6')?.addEventListener('click', () => {
       syncInputs(); draft.request_ipv6 = !draft.request_ipv6; renderBody(dlg);

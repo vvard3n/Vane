@@ -86,6 +86,7 @@ type VPNProfile struct {
 	OutboundInterface  string `json:"outbound_interface"`
 	DNSOverride        string `json:"dns_override"`
 	AutoReconnect      bool   `json:"auto_reconnect"`
+	FallbackDirect     bool   `json:"fallback_direct,omitempty"`
 	PasswordUpdatedAt  string `json:"password_updated_at,omitempty"`
 }
 
@@ -201,11 +202,12 @@ type Config struct {
 	DirectInterface   string `json:"direct_interface"`   // "" = auto, optional interface for direct traffic in split mode
 
 	// Local proxy & DNS settings
-	ListenAddr    string `json:"listen_addr"`  // Mixed SOCKS5 + HTTP proxy, default "127.0.0.1:10808"
-	DNSOverride   string `json:"dns_override"` // Optional in-tunnel DNS server (empty = use VPN pushed DNS)
-	RoutingMode   string `json:"routing_mode"` // "vpn_only" (external proxy router), "split_rules" (built-in rules), or "global" (all via VPN + system proxy)
-	AutoReconnect bool   `json:"auto_reconnect"`
-	VerboseLog    bool   `json:"verbose_log"`
+	ListenAddr     string `json:"listen_addr"`  // Mixed SOCKS5 + HTTP proxy, default "127.0.0.1:10808"
+	DNSOverride    string `json:"dns_override"` // Optional in-tunnel DNS server (empty = use VPN pushed DNS)
+	RoutingMode    string `json:"routing_mode"` // "vpn_only" (external proxy router), "split_rules" (built-in rules), or "global" (all via VPN + system proxy)
+	AutoReconnect  bool   `json:"auto_reconnect"`
+	FallbackDirect bool   `json:"fallback_direct,omitempty"`
+	VerboseLog     bool   `json:"verbose_log"`
 
 	// Split-tunnel rules (used when RoutingMode == "split_rules", also used to generate proxy rule snippet)
 	Rules []Rule `json:"rules"`
@@ -550,6 +552,7 @@ func (c *Config) Normalize() {
 			OutboundInterface:  c.OutboundInterface,
 			DNSOverride:        c.DNSOverride,
 			AutoReconnect:      c.AutoReconnect,
+			FallbackDirect:     c.FallbackDirect,
 		}
 		p.Normalize()
 		c.Profiles = []VPNProfile{p}
@@ -602,6 +605,7 @@ func (c *Config) syncFromActiveLocked(p VPNProfile) {
 	c.OutboundInterface = p.OutboundInterface
 	c.DNSOverride = p.DNSOverride
 	c.AutoReconnect = p.AutoReconnect
+	c.FallbackDirect = p.FallbackDirect
 }
 
 // FindProfileIndex returns the slice index of the profile with id, or -1 if not found.
@@ -643,6 +647,7 @@ func (c Config) ActiveProfile() VPNProfile {
 		OutboundInterface:  c.OutboundInterface,
 		DNSOverride:        c.DNSOverride,
 		AutoReconnect:      c.AutoReconnect,
+		FallbackDirect:     c.FallbackDirect,
 	}
 }
 

@@ -383,3 +383,52 @@ func TestRulePolicyAndProfileEnabledNormalize(t *testing.T) {
 		t.Fatalf("expected dangling policy cleared, got %q", loaded.Rules[1].Policy)
 	}
 }
+
+func TestProfileFallbackDirectDefaultAndRoundTrip(t *testing.T) {
+	def := DefaultConfig()
+	if def.FallbackDirect {
+		t.Fatalf("expected default FallbackDirect=false")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacyJSON := `{
+		"profiles": [
+			{"id": "a", "name": "Alpha", "server": "a.example.com"},
+			{"id": "b", "name": "Beta", "server": "b.example.com"}
+		],
+		"active_profile_id": "a"
+	}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if cfg.Profiles[0].FallbackDirect || cfg.Profiles[1].FallbackDirect || cfg.FallbackDirect {
+		t.Fatalf("expected FallbackDirect=false by default on legacy profiles")
+	}
+
+	// Each profile stores FallbackDirect independently; top-level mirrors active profile.
+	cfg.Profiles[0].FallbackDirect = true
+	cfg.Profiles[1].FallbackDirect = false
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load round-trip: %v", err)
+	}
+	if !loaded.Profiles[0].FallbackDirect || loaded.Profiles[1].FallbackDirect || !loaded.FallbackDirect {
+		t.Fatalf("unexpected FallbackDirect round-trip: p0=%v p1=%v top=%v",
+			loaded.Profiles[0].FallbackDirect, loaded.Profiles[1].FallbackDirect, loaded.FallbackDirect)
+	}
+
+	if _, err := loaded.SetActiveProfile("b"); err != nil {
+		t.Fatalf("SetActiveProfile: %v", err)
+	}
+	if loaded.FallbackDirect {
+		t.Fatalf("expected top-level FallbackDirect synced to false for active profile b")
+	}
+}

@@ -31,6 +31,7 @@ type Client interface {
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 	Resolver(dnsOverride string) *net.Resolver
 	Info() Info
+	Connected() bool
 	Close() error
 }
 

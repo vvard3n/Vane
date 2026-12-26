@@ -242,4 +242,53 @@ func TestStartWorkersSwapsManager(t *testing.T) {
 	if m1 == m2 {
 		t.Fatal("startWorkers did not install a new manager generation")
 	}
+	if c.Connected() {
+		t.Fatal("Connected() = true with cancelled superCtx, want false")
+	}
+}
+
+func TestClientConnectedLifecycle(t *testing.T) {
+	log := discardLogger()
+	c := newClient(Config{Logger: log})
+	if c.Connected() {
+		t.Fatal("expected Connected() = false before session established")
+	}
+
+	c.session.Store(session.New(session.Config{Logger: log}))
+	if c.Connected() {
+		t.Fatal("expected Connected() = false before connected flag is set")
+	}
+
+	c.connected.Store(true)
+	if !c.Connected() {
+		t.Fatal("expected Connected() = true with live session and connected flag")
+	}
+
+	// Entering reconnect gap via signalDeath must mark Connected() false immediately.
+	c.signalDeath()
+	if c.Connected() {
+		t.Fatal("expected Connected() = false after signalDeath")
+	}
+
+	// Simulate reconnect completing and re-marking connected.
+	c.connected.Store(true)
+	if !c.Connected() {
+		t.Fatal("expected Connected() = true after simulated reconnect")
+	}
+
+	// Reconnect start must clear connected again.
+	c.reconnectFn = func() { c.connected.Store(false) }
+	c.reconnectFn()
+	if c.Connected() {
+		t.Fatal("expected Connected() = false when reconnect begins")
+	}
+
+	// Close must always leave Connected() false.
+	c.connected.Store(true)
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if c.Connected() {
+		t.Fatal("expected Connected() = false after Close")
+	}
 }

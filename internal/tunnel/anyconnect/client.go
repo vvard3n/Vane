@@ -93,6 +93,9 @@ func (Driver) Dial(ctx context.Context, opts tunnel.DialOptions) (tunnel.Client,
 		go c.supervise()
 	}
 	c.startSessionWorkers(sess)
+	if c.superCtx.Err() == nil {
+		c.connected.Store(true)
+	}
 	return c, nil
 }
 
@@ -361,11 +364,12 @@ type Client struct {
 	logger *slog.Logger
 	bridge *tunnel.PacketBridge
 
-	mu       sync.RWMutex
-	cookie   string
-	sess     *cstpSession
-	sessDone context.CancelFunc
-	closed   bool
+	mu        sync.RWMutex
+	cookie    string
+	sess      *cstpSession
+	sessDone  context.CancelFunc
+	closed    bool
+	connected atomic.Bool
 
 	superCtx    context.Context
 	superCancel context.CancelFunc
@@ -405,6 +409,17 @@ func (c *Client) Info() tunnel.Info {
 	return s.info
 }
 
+// Connected reports whether the CSTP session is currently live and not closing or reconnecting.
+func (c *Client) Connected() bool {
+	if c == nil || c.superCtx.Err() != nil {
+		return false
+	}
+	c.mu.RLock()
+	ok := !c.closed && c.sess != nil
+	c.mu.RUnlock()
+	return ok && c.connected.Load()
+}
+
 func (c *Client) sendDataPacket(ctx context.Context, pkt []byte) error {
 	s := c.curSession()
 	if s == nil {
@@ -439,7 +454,7 @@ func (c *Client) startSessionWorkers(s *cstpSession) {
 }
 
 func (c *Client) rxLoop(ctx context.Context, s *cstpSession) {
-	defer c.signalDeath()
+	defer c.signalDeath(s)
 	for {
 		pktType, payload, err := readFrame(s.br)
 		if err != nil {
@@ -523,8 +538,17 @@ func (c *Client) keepaliveLoop(ctx context.Context, s *cstpSession) {
 	}
 }
 
-func (c *Client) signalDeath() {
+func (c *Client) signalDeath(dead *cstpSession) {
 	if c.superCtx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	stale := c.closed || (dead != nil && c.sess != dead)
+	if !stale {
+		c.connected.Store(false)
+	}
+	c.mu.Unlock()
+	if stale {
 		return
 	}
 	if !c.opts.Profile.AutoReconnect {
@@ -566,10 +590,12 @@ func (c *Client) reconnectLoop() {
 		case <-tm.C:
 		}
 
+		c.connected.Store(false)
 		if old := c.curSession(); old != nil {
 			_ = old.close()
 		}
 		c.mu.Lock()
+		c.sess = nil
 		cancelOld := c.sessDone
 		c.sessDone = nil
 		cookie := c.cookie
@@ -613,6 +639,9 @@ func (c *Client) reconnectLoop() {
 		c.setSession(sess)
 		c.bridge.Reconfigure(sess.tunCfg)
 		c.startSessionWorkers(sess)
+		if c.superCtx.Err() == nil {
+			c.connected.Store(true)
+		}
 		c.logger.Info("anyconnect reconnected", "local_ip", sess.info.LocalIP.String(), "suite", sess.info.CipherSuite)
 		return
 	}
@@ -621,6 +650,7 @@ func (c *Client) reconnectLoop() {
 func (c *Client) Close() error {
 	var errs []error
 	c.closeOnce.Do(func() {
+		c.connected.Store(false)
 		c.superCancel()
 		c.superWG.Wait()
 

@@ -514,3 +514,176 @@ func dialSOCKS5(proxyAddr, ip string, port uint16) (net.Conn, error) {
 	}
 	return conn, nil
 }
+
+func TestAnyConnectConnectedStateOnDisconnectAndReconnect(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("key pair: %v", err)
+	}
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caPath, certPEM, 0o600); err != nil {
+		t.Fatalf("write ca cert: %v", err)
+	}
+
+	startServer := func(allowReconnect <-chan struct{}) (string, chan net.Conn, func()) {
+		ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+			Certificates: []tls.Certificate{tlsCert},
+			MinVersion:   tls.VersionTLS12,
+		})
+		if err != nil {
+			t.Fatalf("tls listen: %v", err)
+		}
+		conns := make(chan net.Conn, 4)
+		var count atomic.Int32
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				conn, aerr := ln.Accept()
+				if aerr != nil {
+					return
+				}
+				wg.Add(1)
+				go func(c net.Conn) {
+					defer wg.Done()
+					defer func() { _ = c.Close() }()
+					br := bufio.NewReaderSize(c, 16*1024)
+					req, rerr := http.ReadRequest(br)
+					if rerr != nil || req.Method != http.MethodConnect {
+						return
+					}
+					attempt := count.Add(1)
+					if attempt > 1 && allowReconnect != nil {
+						<-allowReconnect
+					}
+					respHdr := strings.Join([]string{
+						"HTTP/1.1 200 OK",
+						"X-CSTP-Address: 10.77.0.2",
+						"X-CSTP-Netmask: 255.255.255.0",
+						"X-CSTP-DNS: 10.77.0.1",
+						"X-CSTP-MTU: 1380",
+						"X-CSTP-DPD: 30",
+						"X-CSTP-Keepalive: 20",
+						"\r\n",
+					}, "\r\n")
+					if _, werr := io.WriteString(c, respHdr); werr != nil {
+						return
+					}
+					conns <- c
+					for {
+						if _, _, err := readFrame(br); err != nil {
+							return
+						}
+					}
+				}(conn)
+			}
+		}()
+		return ln.Addr().String(), conns, func() {
+			_ = ln.Close()
+			wg.Wait()
+		}
+	}
+
+	// Case 1: AutoReconnect disabled -> server drop transitions Connected() to false permanently.
+	addr1, conns1, stop1 := startServer(nil)
+	defer stop1()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c1, err := NewDriver().Dial(ctx, tunnel.DialOptions{
+		Profile: config.VPNProfile{
+			ID:            "ac-no-rec",
+			Name:          "NoRec",
+			Protocol:      config.ProtocolAnyConnect,
+			Server:        addr1,
+			Cookie:        "webvpn=tok1",
+			CACertPath:    caPath,
+			AutoReconnect: false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dial c1: %v", err)
+	}
+	if !c1.Connected() {
+		t.Fatalf("expected c1.Connected() = true right after Dial")
+	}
+	srvConn1 := <-conns1
+	_ = srvConn1.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && c1.Connected() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if c1.Connected() {
+		t.Fatalf("expected c1.Connected() = false after server closed tunnel")
+	}
+	_ = c1.Close()
+
+	// Case 2: AutoReconnect enabled -> server drop shows Connected()=false during reconnect gap, then true after recovery.
+	allowSecond := make(chan struct{})
+	addr2, conns2, stop2 := startServer(allowSecond)
+	defer stop2()
+	c2, err := NewDriver().Dial(ctx, tunnel.DialOptions{
+		Profile: config.VPNProfile{
+			ID:            "ac-rec",
+			Name:          "Rec",
+			Protocol:      config.ProtocolAnyConnect,
+			Server:        addr2,
+			Cookie:        "webvpn=tok2",
+			CACertPath:    caPath,
+			AutoReconnect: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dial c2: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	if !c2.Connected() {
+		t.Fatalf("expected c2.Connected() = true right after Dial")
+	}
+	srvConn2 := <-conns2
+	_ = srvConn2.Close()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && c2.Connected() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if c2.Connected() {
+		t.Fatalf("expected c2.Connected() = false during reconnect gap")
+	}
+	close(allowSecond)
+	deadline = time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) && !c2.Connected() {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !c2.Connected() {
+		t.Fatalf("expected c2.Connected() = true after reconnect completed")
+	}
+	_ = c2.Close()
+	if c2.Connected() {
+		t.Fatalf("expected c2.Connected() = false after Close")
+	}
+}

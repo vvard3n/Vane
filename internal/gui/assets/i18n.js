@@ -405,6 +405,10 @@ const EN_DICT = {
   '安装包已校验完成，点击打开以完成更新。': 'Verified package is ready; click to open it and finish updating.',
   '打开安装包': 'Open installer',
   '重试下载': 'Retry download',
+  '未连接时降级直连': 'Fallback to direct when disconnected',
+  '仅此连接未连接时将命中流量降级为直连；已连接后请求失败不会降级。': 'Routes matching traffic directly only while this connection is disconnected; request failures while connected never fall back.',
+  '断开直连': 'Direct fallback',
+  '降级直连': 'FALLBACK',
 };
 
 let activeLang = 'zh';

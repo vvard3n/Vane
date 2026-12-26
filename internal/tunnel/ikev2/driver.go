@@ -104,6 +104,10 @@ func (c *ikev2Client) Info() tunnel.Info {
 	}
 }
 
+func (c *ikev2Client) Connected() bool {
+	return c.client.Connected()
+}
+
 func (c *ikev2Client) Close() error {
 	return c.client.Close()
 }

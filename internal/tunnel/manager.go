@@ -621,7 +621,7 @@ func (m *Manager) ConnectProfile(id string, reconnect bool) error {
 	}
 
 	existing := m.sessions[prof.ID]
-	if existing != nil && (existing.state == StateConnecting || existing.state == StateConnected) {
+	if existing != nil && existing.state == StateConnecting {
 		needSave := !next.Profiles[idx].Enabled
 		if needSave {
 			next.Profiles[idx].Enabled = true
@@ -636,6 +636,48 @@ func (m *Manager) ConnectProfile(id string, reconnect bool) error {
 			m.mu.Unlock()
 		}
 		return nil
+	}
+	if existing != nil && existing.state == StateConnected {
+		needSave := !next.Profiles[idx].Enabled
+		if needSave {
+			next.Profiles[idx].Enabled = true
+		}
+		existingClient := existing.client
+		deadGen := existing.gen
+		m.mu.Unlock()
+		if existingClient != nil && existingClient.Connected() {
+			if needSave {
+				if err := config.Save(m.configPath, next); err != nil {
+					return err
+				}
+				m.mu.Lock()
+				m.cfg = next
+				m.mu.Unlock()
+			}
+			return nil
+		}
+		m.closeSessionGen(prof.ID, deadGen)
+		m.mu.Lock()
+		next = m.cloneConfigLocked()
+		idx = next.FindProfileIndex(prof.ID)
+		if idx < 0 {
+			m.mu.Unlock()
+			return fmt.Errorf("profile %q not found", prof.ID)
+		}
+		prof = next.Profiles[idx]
+		if err := prof.ValidateForConnect(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+		driver, ok = m.driverLookup(prof.Protocol)
+		if !ok {
+			m.mu.Unlock()
+			return fmt.Errorf("no driver registered for protocol %q", prof.Protocol)
+		}
+		if cur := m.sessions[prof.ID]; cur != nil && (cur.state == StateConnecting || cur.state == StateConnected) {
+			m.mu.Unlock()
+			return nil
+		}
 	}
 
 	// Persist Enabled=true and promote to default if the current default has no live session.
@@ -780,9 +822,13 @@ func (m *Manager) setDialError(profileID string, gen uint64, profileName, protoN
 }
 
 func (m *Manager) closeSession(profileID string) {
+	m.closeSessionGen(profileID, 0)
+}
+
+func (m *Manager) closeSessionGen(profileID string, onlyGen uint64) {
 	m.mu.Lock()
 	s := m.sessions[profileID]
-	if s == nil {
+	if s == nil || (onlyGen != 0 && s.gen != onlyGen) {
 		m.mu.Unlock()
 		return
 	}
@@ -963,23 +1009,17 @@ func (m *Manager) Status() StatusSnapshot {
 	active := m.cfg.ActiveProfile()
 	profiles := append([]config.VPNProfile(nil), m.cfg.Profiles...)
 	type sessSnap struct {
-		id          string
-		name        string
-		state       string
-		lastErr     string
-		proto       string
-		client      Client
-		connectedAt time.Time
+		id            string
+		name          string
+		state         string
+		lastErr       string
+		proto         string
+		autoReconnect bool
+		client        Client
+		connectedAt   time.Time
 	}
 	conns := make([]ConnectionStatus, 0, len(profiles))
 	snaps := make([]sessSnap, 0, len(profiles))
-	hasConnected := false
-	hasConnecting := false
-	hasError := false
-	firstErr := ""
-	defaultErr := ""
-
-	var primary *sessSnap
 	for _, p := range profiles {
 		s := m.sessions[p.ID]
 		cs := ConnectionStatus{
@@ -995,6 +1035,7 @@ func (m *Manager) Status() StatusSnapshot {
 		snap.name = p.Name
 		snap.state = StateDisconnected
 		snap.proto = p.Protocol
+		snap.autoReconnect = p.AutoReconnect
 		if s != nil {
 			cs.State = s.state
 			cs.LastError = s.lastErr
@@ -1009,26 +1050,89 @@ func (m *Manager) Status() StatusSnapshot {
 			snap.lastErr = s.lastErr
 			snap.client = s.client
 			snap.connectedAt = s.connectedAt
-
-			switch s.state {
-			case StateConnected:
-				hasConnected = true
-			case StateConnecting:
-				hasConnecting = true
-			case StateError:
-				hasError = true
-				if p.ID == active.ID {
-					defaultErr = s.lastErr
-				} else if firstErr == "" {
-					firstErr = p.Name + ": " + s.lastErr
-				}
-			}
 		}
 		conns = append(conns, cs)
 		snaps = append(snaps, snap)
 	}
 
+	ruleHits := make([]uint64, len(m.ruleHits))
+	for i, c := range m.ruleHits {
+		if c != nil {
+			ruleHits[i] = c.Load()
+		}
+	}
+
+	st := StatusSnapshot{
+		ActiveProfileID:   active.ID,
+		ActiveProfileName: active.Name,
+		ActiveProtocol:    active.Protocol,
+		ActiveServer:      active.Server,
+		PasswordUpdatedAt: active.PasswordUpdatedAt,
+		RoutingMode:       m.cfg.RoutingMode,
+		OutboundInterface: m.cfg.OutboundInterface,
+		Connections:       conns,
+		Proxy:             m.proxySrv.Stats(),
+		RuleHits:          ruleHits,
+	}
+	if m.sysProxy != nil {
+		st.SystemProxyActive, st.SystemProxyError = m.sysProxy.State()
+	}
+	m.mu.RUnlock()
+
+	// Reconcile live client connectivity and query client.Info() outside m.mu.
+	hasConnected := false
+	hasConnecting := false
+	hasError := false
+	firstErr := ""
+	defaultErr := ""
+
+	for i := range snaps {
+		if snaps[i].state == StateConnected && (snaps[i].client == nil || !snaps[i].client.Connected()) {
+			st.Connections[i].ConnectedAt = ""
+			snaps[i].connectedAt = time.Time{}
+			if snaps[i].autoReconnect {
+				snaps[i].state = StateConnecting
+				st.Connections[i].State = StateConnecting
+			} else {
+				snaps[i].state = StateDisconnected
+				st.Connections[i].State = StateDisconnected
+			}
+		}
+
+		switch snaps[i].state {
+		case StateConnected:
+			hasConnected = true
+		case StateConnecting:
+			hasConnecting = true
+		case StateError:
+			hasError = true
+			if snaps[i].id == active.ID {
+				defaultErr = snaps[i].lastErr
+			} else if firstErr == "" {
+				firstErr = snaps[i].name + ": " + snaps[i].lastErr
+			}
+		}
+
+		if snaps[i].client != nil && snaps[i].state == StateConnected {
+			info := snaps[i].client.Info()
+			if info.LocalIP.IsValid() {
+				st.Connections[i].LocalIP = info.LocalIP.String()
+			}
+			if info.Protocol != "" {
+				st.Connections[i].Protocol = info.Protocol
+			}
+			st.Connections[i].CipherSuite = info.CipherSuite
+			for _, d := range info.DNS {
+				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
+			}
+			for _, d := range info.DNS6 {
+				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
+			}
+		}
+	}
+
 	// Primary session for aggregate detail fields: default if connected, else first connected in config order.
+	var primary *sessSnap
 	for i := range snaps {
 		if snaps[i].id == active.ID && snaps[i].state == StateConnected {
 			primary = &snaps[i]
@@ -1059,68 +1163,22 @@ func (m *Manager) Status() StatusSnapshot {
 			aggErr = firstErr
 		}
 	}
+	st.State = aggState
+	st.LastError = aggErr
 
-	proto := active.Protocol
 	if primary != nil && primary.proto != "" {
-		proto = primary.proto
-	} else if defSess := m.sessions[active.ID]; defSess != nil && defSess.proto != "" && defSess.state == StateConnecting {
-		proto = defSess.proto
-	}
-
-	ruleHits := make([]uint64, len(m.ruleHits))
-	for i, c := range m.ruleHits {
-		if c != nil {
-			ruleHits[i] = c.Load()
-		}
-	}
-
-	st := StatusSnapshot{
-		State:             aggState,
-		LastError:         aggErr,
-		ActiveProfileID:   active.ID,
-		ActiveProfileName: active.Name,
-		ActiveProtocol:    proto,
-		ActiveServer:      active.Server,
-		PasswordUpdatedAt: active.PasswordUpdatedAt,
-		RoutingMode:       m.cfg.RoutingMode,
-		OutboundInterface: m.cfg.OutboundInterface,
-		Connections:       conns,
-		Proxy:             m.proxySrv.Stats(),
-		RuleHits:          ruleHits,
-	}
-	if m.sysProxy != nil {
-		st.SystemProxyActive, st.SystemProxyError = m.sysProxy.State()
-	}
-	var primaryClient Client
-	var primaryConnectedAt time.Time
-	if primary != nil {
-		primaryClient = primary.client
-		primaryConnectedAt = primary.connectedAt
-	}
-	m.mu.RUnlock()
-
-	// Query client.Info() outside m.mu.
-	for i := range snaps {
-		if snaps[i].client != nil {
-			info := snaps[i].client.Info()
-			if info.LocalIP.IsValid() {
-				st.Connections[i].LocalIP = info.LocalIP.String()
-			}
-			if info.Protocol != "" {
-				st.Connections[i].Protocol = info.Protocol
-			}
-			st.Connections[i].CipherSuite = info.CipherSuite
-			for _, d := range info.DNS {
-				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
-			}
-			for _, d := range info.DNS6 {
-				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
+		st.ActiveProtocol = primary.proto
+	} else {
+		for i := range snaps {
+			if snaps[i].id == active.ID && snaps[i].proto != "" && snaps[i].state == StateConnecting {
+				st.ActiveProtocol = snaps[i].proto
+				break
 			}
 		}
 	}
 
-	if primaryClient != nil {
-		info := primaryClient.Info()
+	if primary != nil && primary.client != nil {
+		info := primary.client.Info()
 		if info.Protocol != "" {
 			st.ActiveProtocol = info.Protocol
 		}
@@ -1145,8 +1203,8 @@ func (m *Manager) Status() StatusSnapshot {
 		st.ServerTSr = info.RemoteTS
 		st.ServerCPAttrs = info.RawAttrs
 	}
-	if !primaryConnectedAt.IsZero() {
-		st.ConnectedAt = primaryConnectedAt.Format(time.RFC3339)
+	if primary != nil && !primary.connectedAt.IsZero() {
+		st.ConnectedAt = primary.connectedAt.Format(time.RFC3339)
 	}
 	return st
 }
@@ -1318,15 +1376,16 @@ func yamlRuleProviderName(rawURL, comment string, used map[string]bool) string {
 
 // --- proxy.Router implementation ---
 
-func (m *Manager) resolveProfileLocked(policy string) (id, name string) {
+func (m *Manager) resolveProfileLocked(policy string) (id, name string, fallbackDirect bool) {
 	pol := strings.TrimSpace(policy)
 	if pol != "" {
 		if idx := m.cfg.FindProfileIndex(pol); idx >= 0 {
-			return m.cfg.Profiles[idx].ID, m.cfg.Profiles[idx].Name
+			p := m.cfg.Profiles[idx]
+			return p.ID, p.Name, p.FallbackDirect
 		}
 	}
 	def := m.cfg.ActiveProfile()
-	return def.ID, def.Name
+	return def.ID, def.Name, def.FallbackDirect
 }
 
 func (m *Manager) Decide(host string) proxy.RouteDecision {
@@ -1338,40 +1397,53 @@ func (m *Manager) Decide(host string) proxy.RouteDecision {
 	if matched && res.RuleIndex >= 0 && res.RuleIndex < len(hits) && hits[res.RuleIndex] != nil {
 		hits[res.RuleIndex].Add(1)
 	}
-	var defID, defName, targetID, targetName string
+
+	var targetID, targetName, origReason string
+	var fallbackDirect bool
+	useVPN := false
 	if matched {
-		targetID, targetName = m.resolveProfileLocked(res.Policy)
-	} else if mode == config.RoutingModeVPNOnly || mode == config.RoutingModeGlobal {
+		useVPN = true
+		targetID, targetName, fallbackDirect = m.resolveProfileLocked(res.Policy)
+		origReason = res.Rule
+	} else if mode == config.RoutingModeVPNOnly {
+		useVPN = true
 		def := m.cfg.ActiveProfile()
-		defID, defName = def.ID, def.Name
+		targetID, targetName, fallbackDirect = def.ID, def.Name, def.FallbackDirect
+		origReason = "mode:vpn_only"
+	} else if mode == config.RoutingModeGlobal {
+		useVPN = true
+		def := m.cfg.ActiveProfile()
+		targetID, targetName, fallbackDirect = def.ID, def.Name, def.FallbackDirect
+		origReason = "mode:global"
+	}
+
+	var sessState string
+	var sessClient Client
+	if useVPN {
+		if s := m.sessions[targetID]; s != nil {
+			sessState = s.state
+			sessClient = s.client
+		}
 	}
 	m.mu.RUnlock()
 
-	if matched {
+	if !useVPN {
+		return proxy.RouteDecision{UseVPN: false, Reason: "default:direct"}
+	}
+
+	online := sessState == StateConnected && sessClient != nil && sessClient.Connected()
+	if !online && fallbackDirect {
 		return proxy.RouteDecision{
-			UseVPN:    true,
-			ProfileID: targetID,
-			Via:       targetName,
-			Reason:    res.Rule,
+			UseVPN: false,
+			Reason: "fallback:direct (" + origReason + ")",
 		}
 	}
-	if mode == config.RoutingModeVPNOnly {
-		return proxy.RouteDecision{
-			UseVPN:    true,
-			ProfileID: defID,
-			Via:       defName,
-			Reason:    "mode:vpn_only",
-		}
+	return proxy.RouteDecision{
+		UseVPN:    true,
+		ProfileID: targetID,
+		Via:       targetName,
+		Reason:    origReason,
 	}
-	if mode == config.RoutingModeGlobal {
-		return proxy.RouteDecision{
-			UseVPN:    true,
-			ProfileID: defID,
-			Via:       defName,
-			Reason:    "mode:global",
-		}
-	}
-	return proxy.RouteDecision{UseVPN: false, Reason: "default:direct"}
 }
 
 func (m *Manager) DialVPN(ctx context.Context, profileID, host, port string) (net.Conn, error) {
@@ -1393,7 +1465,7 @@ func (m *Manager) DialVPN(ctx context.Context, profileID, host, port string) (ne
 	}
 	m.mu.RUnlock()
 
-	if client == nil {
+	if client == nil || !client.Connected() {
 		return nil, fmt.Errorf("VPN connection %q is not connected", profName)
 	}
 

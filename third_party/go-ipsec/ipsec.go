@@ -75,13 +75,14 @@ type Client struct {
 	// netOnce ensures the lazy internal netstack is built at most once.
 	netOnce sync.Once
 
-	mu      sync.Mutex
-	net     *tun2net.Net     // guarded by mu
-	netErr  error            // guarded by mu
-	closed  bool             // guarded by mu; set by Close so a netstack() racing it closes its own result
-	onRekey []func()         // guarded by mu
-	localIP netip.Addr       // guarded by mu
-	mgr     *workers.Manager // guarded by mu; swapped each generation by the supervisor
+	mu        sync.Mutex
+	net       *tun2net.Net     // guarded by mu
+	netErr    error            // guarded by mu
+	closed    bool             // guarded by mu; set by Close so a netstack() racing it closes its own result
+	onRekey   []func()         // guarded by mu
+	localIP   netip.Addr       // guarded by mu
+	mgr       *workers.Manager // guarded by mu; swapped each generation by the supervisor
+	connected atomic.Bool
 
 	// Supervisor lifecycle. superCtx parents every generation's worker manager and
 	// is derived from context.Background (NOT the Dial ctx), so a cancelled Dial
@@ -208,6 +209,15 @@ func (c *Client) netstack() (*tun2net.Net, error) {
 // failures.
 func (c *Client) RxDrops() uint64 { return c.rxDrops.Load() }
 
+// Connected reports whether the tunnel has a live established session and is
+// not closing or reconnecting.
+func (c *Client) Connected() bool {
+	if c == nil || c.isClosing() {
+		return false
+	}
+	return c.connected.Load() && c.curSession() != nil
+}
+
 // LocalIP returns the address assigned by the responder's configuration
 // payload. It is the zero Addr until the Child SA is established.
 func (c *Client) LocalIP() netip.Addr {
@@ -325,6 +335,7 @@ func (c *Client) Close() error {
 		// in-flight reconnect, cancels every generation's worker manager (so the
 		// driver begins its graceful DELETE), and lets a netstack() racing this
 		// either observe c.closed or be observed via c.net below.
+		c.connected.Store(false)
 		c.mu.Lock()
 		c.closed = true
 		c.mu.Unlock()

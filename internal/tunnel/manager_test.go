@@ -1,7 +1,9 @@
 package tunnel
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -30,9 +32,10 @@ func (d *stubDriver) Dial(ctx context.Context, opts DialOptions) (Client, error)
 }
 
 type stubClient struct {
-	info   Info
-	closed atomic.Bool
-	dialFn func(ctx context.Context, network, addr string) (net.Conn, error)
+	info         Info
+	closed       atomic.Bool
+	disconnected atomic.Bool
+	dialFn       func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func (c *stubClient) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -41,6 +44,7 @@ func (c *stubClient) DialContext(ctx context.Context, network, addr string) (net
 
 func (c *stubClient) Resolver(string) *net.Resolver { return net.DefaultResolver }
 func (c *stubClient) Info() Info                    { return c.info }
+func (c *stubClient) Connected() bool               { return !c.closed.Load() && !c.disconnected.Load() }
 func (c *stubClient) Close() error                  { c.closed.Store(true); return nil }
 
 type stubSysProxyBackend struct {
@@ -857,5 +861,239 @@ func TestManagerProxySnippetYAML(t *testing.T) {
 	yamlV6 := mgrV6.ProxySnippetYAML()
 	if !strings.Contains(yamlV6, `server: "::1"`) || !strings.Contains(yamlV6, "port: 10808") {
 		t.Fatalf("expected quoted IPv6 server and port 10808:\n%s", yamlV6)
+	}
+}
+
+func TestFallbackDirectPerProfileAndStates(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeSplitRules
+	cfg.Profiles = []config.VPNProfile{
+		{ID: "p-fb", Name: "FallbackOn", Protocol: config.ProtocolAnyConnect, Server: "a.local:443", Cookie: "tok-a", FallbackDirect: true, AutoReconnect: false},
+		{ID: "p-strict", Name: "StrictOff", Protocol: config.ProtocolAnyConnect, Server: "b.local:443", Cookie: "tok-b", FallbackDirect: false, AutoReconnect: false},
+		{ID: "p-live", Name: "LiveFallback", Protocol: config.ProtocolAnyConnect, Server: "c.local:443", Cookie: "tok-c", FallbackDirect: true, AutoReconnect: true},
+	}
+	cfg.ActiveProfileID = "p-fb"
+	cfg.Rules = []config.Rule{
+		{Type: "DOMAIN", Value: "fb.internal", Policy: "p-fb", Enabled: true},
+		{Type: "DOMAIN", Value: "strict.internal", Policy: "p-strict", Enabled: true},
+		{Type: "DOMAIN", Value: "live.internal", Policy: "p-live", Enabled: true},
+	}
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	// 1. Undialed: p-fb falls back, p-strict stays VPN (and DialVPN errors).
+	d := mgr.Decide("fb.internal")
+	if d.UseVPN || !strings.HasPrefix(d.Reason, "fallback:direct (") {
+		t.Fatalf("undialed fallback profile: got %+v", d)
+	}
+	dStrict := mgr.Decide("strict.internal")
+	if !dStrict.UseVPN || dStrict.ProfileID != "p-strict" {
+		t.Fatalf("strict profile must not fall back: got %+v", dStrict)
+	}
+	if _, err := mgr.DialVPN(context.Background(), dStrict.ProfileID, "strict.internal", "443"); err == nil {
+		t.Fatalf("expected DialVPN error when strict profile is disconnected")
+	}
+
+	// 2. Connecting state -> falls back when enabled.
+	mgr.mu.Lock()
+	mgr.sessions["p-fb"] = &session{profileID: "p-fb", gen: 1, state: StateConnecting, proto: config.ProtocolAnyConnect}
+	mgr.mu.Unlock()
+	if d := mgr.Decide("fb.internal"); d.UseVPN || !strings.HasPrefix(d.Reason, "fallback:direct (") {
+		t.Fatalf("connecting fallback profile: got %+v", d)
+	}
+
+	// 3. Error state -> falls back when enabled.
+	mgr.mu.Lock()
+	mgr.sessions["p-fb"] = &session{profileID: "p-fb", gen: 2, state: StateError, lastErr: "auth expired", proto: config.ProtocolAnyConnect}
+	mgr.mu.Unlock()
+	if d := mgr.Decide("fb.internal"); d.UseVPN || !strings.HasPrefix(d.Reason, "fallback:direct (") {
+		t.Fatalf("error fallback profile: got %+v", d)
+	}
+
+	// 4. Connected -> routes via VPN.
+	liveClient := newStubClient(config.ProtocolAnyConnect)
+	fbClient := newStubClient(config.ProtocolAnyConnect)
+	mgr.mu.Lock()
+	mgr.sessions["p-live"] = &session{profileID: "p-live", gen: 3, state: StateConnected, proto: config.ProtocolAnyConnect, client: liveClient, connectedAt: time.Now()}
+	mgr.sessions["p-fb"] = &session{profileID: "p-fb", gen: 4, state: StateConnected, proto: config.ProtocolAnyConnect, client: fbClient, connectedAt: time.Now()}
+	mgr.mu.Unlock()
+	if d := mgr.Decide("fb.internal"); !d.UseVPN || d.ProfileID != "p-fb" {
+		t.Fatalf("connected fallback profile must use VPN: got %+v", d)
+	}
+	if d := mgr.Decide("live.internal"); !d.UseVPN || d.ProfileID != "p-live" {
+		t.Fatalf("connected live profile must use VPN: got %+v", d)
+	}
+
+	// 5. Passive disconnect (e.g. token expired): Status() reflects reality and Decide() falls back.
+	fbClient.disconnected.Store(true)
+	liveClient.disconnected.Store(true)
+	if d := mgr.Decide("fb.internal"); d.UseVPN || !strings.HasPrefix(d.Reason, "fallback:direct (") {
+		t.Fatalf("passively disconnected p-fb must fall back: got %+v", d)
+	}
+	if _, err := mgr.DialVPN(context.Background(), "p-fb", "10.0.0.1", "80"); err == nil {
+		t.Fatalf("DialVPN must fail immediately for passively disconnected client")
+	}
+	st := mgr.Status()
+	byID := make(map[string]ConnectionStatus, len(st.Connections))
+	for _, cs := range st.Connections {
+		byID[cs.ProfileID] = cs
+	}
+	if byID["p-fb"].State != StateDisconnected || byID["p-fb"].ConnectedAt != "" {
+		t.Fatalf("expected p-fb state=disconnected and empty ConnectedAt, got %+v", byID["p-fb"])
+	}
+	if byID["p-live"].State != StateConnecting || byID["p-live"].ConnectedAt != "" {
+		t.Fatalf("expected p-live (auto_reconnect=true) state=connecting and empty ConnectedAt, got %+v", byID["p-live"])
+	}
+	if st.State != StateConnecting {
+		t.Fatalf("expected aggregate state=connecting, got %q", st.State)
+	}
+	if st.LocalIP != "" {
+		t.Fatalf("expected empty aggregate LocalIP when no profile is connected, got %q", st.LocalIP)
+	}
+
+	// 6. ConnectProfile(id, false) cleans up the dead session and re-dials.
+	freshClient := newStubClient(config.ProtocolAnyConnect)
+	mgr.driverLookup = func(protocol string) (Driver, bool) {
+		return &stubDriver{
+			proto: protocol,
+			name:  "AnyConnect",
+			dialFn: func(ctx context.Context, opts DialOptions) (Client, error) {
+				return freshClient, nil
+			},
+		}, true
+	}
+	if err := mgr.ConnectProfile("p-fb", false); err != nil {
+		t.Fatalf("ConnectProfile after passive disconnect: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if d := mgr.Decide("fb.internal"); d.UseVPN && d.ProfileID == "p-fb" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if d := mgr.Decide("fb.internal"); !d.UseVPN || d.ProfileID != "p-fb" {
+		t.Fatalf("expected p-fb routed back to VPN after reconnect, got %+v", d)
+	}
+	if !fbClient.closed.Load() {
+		t.Fatalf("expected stale dead client closed when ConnectProfile replaced it")
+	}
+
+	// 7. vpn_only & global modes follow ActiveProfile().FallbackDirect.
+	next := mgr.Config()
+	next.RoutingMode = config.RoutingModeVPNOnly
+	if err := mgr.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig vpn_only: %v", err)
+	}
+	freshClient.disconnected.Store(true)
+	if d := mgr.Decide("unmatched.example.com"); d.UseVPN || d.Reason != "fallback:direct (mode:vpn_only)" {
+		t.Fatalf("vpn_only fallback mismatch: got %+v", d)
+	}
+	next.RoutingMode = config.RoutingModeGlobal
+	if err := mgr.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig global: %v", err)
+	}
+	if d := mgr.Decide("unmatched.example.com"); d.UseVPN || d.Reason != "fallback:direct (mode:global)" {
+		t.Fatalf("global fallback mismatch: got %+v", d)
+	}
+
+	// Active profile without FallbackDirect stays fail-closed in vpn_only/global.
+	if err := mgr.ActivateProfile("p-strict", false); err != nil {
+		t.Fatalf("ActivateProfile: %v", err)
+	}
+	if d := mgr.Decide("unmatched.example.com"); !d.UseVPN || d.Reason != "mode:global" {
+		t.Fatalf("global strict mismatch: got %+v", d)
+	}
+}
+
+func TestConnectedRequestFailureDoesNotFallback(t *testing.T) {
+	// Start a real local HTTP server to prove DialDirect is never called on connected VPN dial failure.
+	var directHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		_, _ = io.WriteString(w, "direct-hit")
+	}))
+	defer targetSrv.Close()
+	targetAddr := strings.TrimPrefix(targetSrv.URL, "http://")
+	targetHost, targetPortStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeVPNOnly
+	cfg.Profiles = []config.VPNProfile{
+		{ID: "p-on", Name: "ConnectedFB", Protocol: config.ProtocolAnyConnect, Server: "vpn.local:443", Cookie: "tok", FallbackDirect: true},
+	}
+	cfg.ActiveProfileID = "p-on"
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "config.json"), cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	failingClient := &stubClient{
+		info: Info{Protocol: config.ProtocolAnyConnect, LocalIP: netip.MustParseAddr("10.0.0.2")},
+		dialFn: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return nil, errors.New("simulated remote tcp refused")
+		},
+	}
+	mgr.mu.Lock()
+	mgr.sessions["p-on"] = &session{profileID: "p-on", gen: 1, state: StateConnected, proto: config.ProtocolAnyConnect, client: failingClient, connectedAt: time.Now()}
+	mgr.mu.Unlock()
+
+	proxyAddr := mgr.Status().Proxy.ListenAddr
+
+	// 1. SOCKS5 CONNECT must fail and never hit direct targetSrv.
+	var portNum int
+	for _, ch := range targetPortStr {
+		portNum = portNum*10 + int(ch-'0')
+	}
+	c, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = c.Write([]byte{0x05, 0x01, 0x00})
+	authResp := make([]byte, 2)
+	if _, err := io.ReadFull(c, authResp); err != nil {
+		t.Fatalf("socks5 auth read: %v", err)
+	}
+	ip4 := net.ParseIP(targetHost).To4()
+	req := []byte{0x05, 0x01, 0x00, 0x01, ip4[0], ip4[1], ip4[2], ip4[3], byte(portNum >> 8), byte(portNum)}
+	_, _ = c.Write(req)
+	rep := make([]byte, 10)
+	if _, err := io.ReadFull(c, rep); err != nil {
+		t.Fatalf("socks5 reply read: %v", err)
+	}
+	if rep[1] == 0x00 {
+		t.Fatalf("expected SOCKS5 error when connected VPN dial failed, got success")
+	}
+
+	// 2. HTTP CONNECT must return 502 and never hit direct targetSrv.
+	c2, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy HTTP: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+	_, _ = io.WriteString(c2, "CONNECT "+targetAddr+" HTTP/1.1\r\nHost: "+targetAddr+"\r\n\r\n")
+	br := bufio.NewReader(c2)
+	statusLine, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("http connect reply read: %v", err)
+	}
+	if !strings.Contains(statusLine, "502") {
+		t.Fatalf("expected 502 Bad Gateway when connected VPN dial failed, got %q", statusLine)
+	}
+
+	if directHits.Load() != 0 {
+		t.Fatalf("expected 0 direct hits when VPN is connected and request fails, got %d", directHits.Load())
 	}
 }

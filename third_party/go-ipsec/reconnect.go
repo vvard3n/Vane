@@ -35,6 +35,7 @@ func (c *Client) supervise() {
 // channel coalesces concurrent or duplicate notifications into a single
 // reconnect. It is the IKE driver's onDead callback when auto-reconnect is on.
 func (c *Client) signalDeath() {
+	c.connected.Store(false)
 	select {
 	case c.deathSig <- struct{}{}:
 	default:
@@ -57,6 +58,7 @@ func (c *Client) isClosing() bool {
 // the netstack is re-addressed via Tunnel.Reconfigure, which force-closes stale
 // connections (the peer's session is new even when our assigned IP is unchanged).
 func (c *Client) reconnect() {
+	c.connected.Store(false)
 	if c.isClosing() {
 		return
 	}
