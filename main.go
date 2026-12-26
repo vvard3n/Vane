@@ -15,7 +15,7 @@ import (
 	_ "vane/internal/tunnel/ikev2"
 )
 
-var version = "0.2.0"
+var version = "1.1.0"
 
 func main() {
 	args := os.Args[1:]
