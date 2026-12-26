@@ -183,7 +183,7 @@ Vane stores profiles, rules, and UI preferences in a single JSON file with `0600
 - **Platform integration**: `internal/{autostart,fonts,sysinfo,sysproxy}` (OS autostart, system font enumeration, process-tree memory & safe open helpers, lossless system proxy backends).
 - **Desktop & Web UI**: `internal/gui/` (Wails v3 shell, lightweight mode lifecycle, native quit confirmation, and embedded zero-build HTML/CSS/JS frontend with i18n).
 - **Design system**: [docs/design-system.md](docs/design-system.md) (inspired by the quiet-surface design system of [`yetone/magpie`](https://github.com/yetone/magpie)).
-- **Contributor & agent guidelines**: [AGENT.md](AGENT.md).
+- **Contributor & agent guidelines**: [AGENTS.md](AGENTS.md).
 
 ```bash
 gofmt -l .

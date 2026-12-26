@@ -181,7 +181,7 @@ Vane 将连接配置、分流规则与界面偏好保存在单个原子写入、
 - **平台集成能力**：`internal/{autostart,fonts,sysinfo,sysproxy}`（跨平台开机自启、系统字体枚举、进程树内存统计与安全打开辅助、无损系统代理接管后端）。
 - **桌面与 Web 层**：`internal/gui/`（Wails v3 桌面壳、轻量模式生命周期、原生退出确认弹窗、零构建依赖且支持 i18n 的嵌入 HTML/CSS/JS 前端）。
 - **设计规范**：[docs/design-system.md](docs/design-system.md)（静谧单底面视觉体系，灵感来自 [`yetone/magpie`](https://github.com/yetone/magpie)）。
-- **开发与迭代约束**：[AGENT.md](AGENT.md)。
+- **开发与迭代约束**：[AGENTS.md](AGENTS.md)。
 
 ```bash
 gofmt -l .
