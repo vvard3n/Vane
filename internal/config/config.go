@@ -234,6 +234,7 @@ type Config struct {
 	UpdateAutoRestart  bool        `json:"update_auto_restart,omitempty"`  // default false: restart automatically once downloaded & idle
 	UpdateShowPill     *bool       `json:"update_show_pill,omitempty"`     // default true: show top-bar update pill
 	WhatsNewWhen       string      `json:"whats_new_when,omitempty"`       // "before" (default), "after", "off"
+	MaskAccounts       bool        `json:"mask_accounts,omitempty"`        // default false: blur/redact account usernames across views
 }
 
 func boolPtr(v bool) *bool { return &v }

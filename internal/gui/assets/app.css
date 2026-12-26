@@ -19,6 +19,10 @@
   --seg-track: #e6e6eb;
   --seg-thumb: var(--card);
   --seg-edge: 0 1px 2px rgba(0, 0, 0, .14), 0 0 0 .5px rgba(0, 0, 0, .08);
+  --sw-off: color-mix(in srgb, var(--fg) 15%, var(--card));
+  --sw-knob: var(--card);
+  --sw-on: var(--fg);
+  --sw-knob-on: var(--card);
   --ctl-fg: #63636b;
   --line: #e3e3e8;
   --line-2: #ececf0;
@@ -60,6 +64,10 @@
     --seg-track: rgba(255, 255, 255, .035);
     --seg-thumb: rgba(255, 255, 255, .15);
     --seg-edge: inset 0 .5px 0 rgba(255, 255, 255, .08), 0 1px 2px rgba(0, 0, 0, .3);
+    --sw-off: color-mix(in srgb, var(--fg) 18%, var(--card));
+    --sw-knob: color-mix(in srgb, var(--fg) 84%, var(--card));
+    --sw-on: var(--fg);
+    --sw-knob-on: var(--bg);
     --line: #333339;
     --line-2: #2c2c32;
     --fg: #ededf1;
@@ -89,6 +97,10 @@
   --bg: #1a1a1e; --card: #232327; --card-2: #1f1f23; --pill: #2d2d33; --pill-hover: #36363d;
   --seg-track: rgba(255, 255, 255, .035); --seg-thumb: rgba(255, 255, 255, .15);
   --seg-edge: inset 0 .5px 0 rgba(255, 255, 255, .08), 0 1px 2px rgba(0, 0, 0, .3);
+  --sw-off: color-mix(in srgb, var(--fg) 18%, var(--card));
+  --sw-knob: color-mix(in srgb, var(--fg) 84%, var(--card));
+  --sw-on: var(--fg);
+  --sw-knob-on: var(--bg);
   --line: #333339; --line-2: #2c2c32; --fg: #ededf1; --fg-2: #b9b9c1;
   --muted: #9c9ca6; --faint: #90909a; --ctl-fg: #a1a1aa;
   --accent: #a5b4fc; --accent-soft: #2b2c47; --accent-fg: #14142a; --sel: #33345a;
@@ -425,8 +437,24 @@ body.panel .row { min-height: 38px; padding: 7px 11px; gap: 9px; }
 
 .row-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; }
 .row-head.section { margin-top: 4px; }
+.row-head-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .label { font-size: 11.5px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: .04em; color: var(--muted); }
 .page-desc { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+/* Account Masking (Magpie blur style) */
+.acct-blur {
+  display: inline-block;
+  filter: blur(4.5px);
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+.field-in.acct-input-masked:not(:focus) {
+  color: transparent;
+  text-shadow: 0 0 7px var(--fg);
+  user-select: none;
+  -webkit-user-select: none;
+}
 
 /* Buttons (quiet hover pill style aligned with Magpie) */
 .text {
@@ -485,24 +513,22 @@ body.panel .row { min-height: 38px; padding: 7px 11px; gap: 9px; }
 /* Toggle Switch (Magpie .lib-switch) */
 .lib-switch {
   flex: none; position: relative; width: 32px; height: 19px;
-  border-radius: 10px; background: var(--line);
-  transition: background .18s var(--ease);
+  border-radius: 10px; background: var(--sw-off);
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--fg) 10%, transparent);
+  transition: background .18s var(--ease), box-shadow .18s var(--ease);
 }
 .lib-switch i {
   position: absolute; top: 2px; left: 2px; width: 15px; height: 15px;
-  border-radius: 50%; background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
-  transition: transform .18s var(--ease-out);
+  border-radius: 50%; background: var(--sw-knob);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .22);
+  transition: transform .18s var(--ease-out), background .18s var(--ease);
 }
-.lib-switch.on { background: var(--fg); }
-.lib-switch.on i { transform: translateX(13px); }
+.lib-switch.on { background: var(--sw-on); box-shadow: none; }
+.lib-switch.on i { transform: translateX(13px); background: var(--sw-knob-on); }
+.lib-switch:disabled { opacity: .5; pointer-events: none; }
 .lib-switch.sm { width: 28px; height: 16px; border-radius: 9px; }
 .lib-switch.sm i { width: 12px; height: 12px; }
 .lib-switch.sm.on i { transform: translateX(12px); }
-:root[data-theme="dark"] .lib-switch.on { background: var(--accent); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .lib-switch.on { background: var(--accent); }
-}
 
 /* Text Inputs & Search Filter */
 .field-in, .sess-filter {

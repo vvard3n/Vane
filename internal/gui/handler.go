@@ -604,6 +604,29 @@ func NewHandlerWithUpdater(mgr *tunnel.Manager, host Host, version string, updat
 		})
 	})
 
+	mux.HandleFunc("/api/ui/mask-accounts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeUIError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeUIError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if err := mgr.SetMaskAccounts(req.On); err != nil {
+			writeUIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		host.SyncPrefs(mgr.Config())
+		writeUIJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"mask_accounts": req.On,
+		})
+	})
+
 	// Core JSON API: sync desktop preferences whenever /api/config is saved.
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}

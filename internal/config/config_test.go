@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"vane/internal/fonts"
@@ -430,5 +431,64 @@ func TestProfileFallbackDirectDefaultAndRoundTrip(t *testing.T) {
 	}
 	if loaded.FallbackDirect {
 		t.Fatalf("expected top-level FallbackDirect synced to false for active profile b")
+	}
+}
+
+func TestMaskAccountsDefaultAndRoundTrip(t *testing.T) {
+	def := DefaultConfig()
+	if def.MaskAccounts {
+		t.Fatalf("expected default MaskAccounts=false")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacyJSON := `{
+		"profiles": [
+			{"id": "a", "name": "Alpha", "server": "a.example.com", "username": "18680809595"}
+		],
+		"active_profile_id": "a"
+	}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if cfg.MaskAccounts {
+		t.Fatalf("expected MaskAccounts=false when omitted in legacy config")
+	}
+
+	cfg.MaskAccounts = true
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("Save with MaskAccounts=true: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat saved config: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 permissions, got %o", perm)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load round-trip: %v", err)
+	}
+	if !loaded.MaskAccounts {
+		t.Fatalf("expected MaskAccounts=true after round-trip")
+	}
+
+	loaded.MaskAccounts = false
+	if err := Save(path, loaded); err != nil {
+		t.Fatalf("Save with MaskAccounts=false: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(string(raw), "mask_accounts") {
+		t.Fatalf("expected mask_accounts omitted when false, got:\n%s", string(raw))
 	}
 }

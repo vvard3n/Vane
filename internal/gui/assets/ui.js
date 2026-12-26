@@ -103,22 +103,105 @@ export function formatUptime(iso) {
   return `${s}s`;
 }
 
-export function passwordFreshness(iso) {
-  if (!iso) return { label: '未记录更新时间', isToday: false };
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return { label: '未记录更新时间', isToday: false };
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  if (sameDay) return { label: `今日 ${hh}:${mm} 更新`, isToday: true };
-  const yest = new Date(now);
-  yest.setDate(now.getDate() - 1);
-  const isYest = d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate();
-  if (isYest) return { label: `昨日 ${hh}:${mm} 更新`, isToday: false };
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const da = String(d.getDate()).padStart(2, '0');
-  return { label: `${mo}-${da} ${hh}:${mm} 更新`, isToday: false };
+function isAsciiAlnum(ch) {
+  if (!ch) return false;
+  const c = ch.charCodeAt(0);
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+export function scrambleAccountText(raw) {
+  const s = String(raw ?? '');
+  const alphaLow = 'xkmpqwtvbnzr';
+  const alphaUp = 'XKMPQWTVBNZR';
+  const digits = '8394726510';
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    const h = (code * 7 + i * 13) >>> 0;
+    if (code >= 48 && code <= 57) out += digits[h % digits.length];
+    else if (code >= 65 && code <= 90) out += alphaUp[h % alphaUp.length];
+    else out += alphaLow[h % alphaLow.length];
+  }
+  return out;
+}
+
+export function renderMaskedAccountHTML(raw, ariaLabel = '账号已打码') {
+  const s = String(raw ?? '');
+  if (!s) return '';
+  return `<span class="acct-blur" aria-label="${esc(ariaLabel)}">${esc(scrambleAccountText(s))}</span>`;
+}
+
+export function collectConfiguredAccounts(profiles) {
+  if (!Array.isArray(profiles)) return [];
+  const seen = new Set();
+  for (const p of profiles) {
+    const u = String(p?.username || '').trim();
+    if (u.length >= 2) seen.add(u);
+  }
+  return Array.from(seen).sort((a, b) => b.length - a.length);
+}
+
+function findNextAccountMatch(text, accounts, fromIdx) {
+  let best = null;
+  for (const acct of accounts) {
+    let pos = fromIdx;
+    while (pos <= text.length - acct.length) {
+      const idx = text.indexOf(acct, pos);
+      if (idx < 0) break;
+      const prevChar = idx > 0 ? text[idx - 1] : '';
+      const nextChar = idx + acct.length < text.length ? text[idx + acct.length] : '';
+      const leftOk = !isAsciiAlnum(acct[0]) || !isAsciiAlnum(prevChar);
+      const rightOk = !isAsciiAlnum(acct[acct.length - 1]) || !isAsciiAlnum(nextChar);
+      if (leftOk && rightOk) {
+        if (!best || idx < best.idx || (idx === best.idx && acct.length > best.acct.length)) {
+          best = { idx, acct };
+        }
+        break;
+      }
+      pos = idx + 1;
+    }
+  }
+  return best;
+}
+
+export function renderTextWithMaskedAccounts(text, accounts, masked, ariaLabel = '账号已打码') {
+  const s = String(text ?? '');
+  if (!masked || !s || !Array.isArray(accounts) || accounts.length === 0) {
+    return esc(s);
+  }
+  let out = '';
+  let cursor = 0;
+  while (cursor < s.length) {
+    const m = findNextAccountMatch(s, accounts, cursor);
+    if (!m) {
+      out += esc(s.slice(cursor));
+      break;
+    }
+    if (m.idx > cursor) out += esc(s.slice(cursor, m.idx));
+    out += renderMaskedAccountHTML(m.acct, ariaLabel);
+    cursor = m.idx + m.acct.length;
+  }
+  return out;
+}
+
+export function redactAccountsText(text, accounts, masked) {
+  const s = String(text ?? '');
+  if (!masked || !s || !Array.isArray(accounts) || accounts.length === 0) {
+    return s;
+  }
+  let out = '';
+  let cursor = 0;
+  while (cursor < s.length) {
+    const m = findNextAccountMatch(s, accounts, cursor);
+    if (!m) {
+      out += s.slice(cursor);
+      break;
+    }
+    if (m.idx > cursor) out += s.slice(cursor, m.idx);
+    out += '***';
+    cursor = m.idx + m.acct.length;
+  }
+  return out;
 }
 
 export function highlightINI(text) {

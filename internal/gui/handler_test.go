@@ -20,6 +20,8 @@ type stubHost struct {
 	copied      string
 	fitH        int
 	syncedTheme string
+	syncedMask  bool
+	syncCalls   int
 	onTop       bool
 	openedView  string
 	quitCh      chan bool
@@ -34,8 +36,14 @@ func (s *stubHost) Paste() (string, bool)         { return "pasted-secret", true
 func (s *stubHost) PickCertFile() (string, error) { return "/tmp/ca.pem", nil }
 func (s *stubHost) AlwaysOnTop() bool             { s.mu.Lock(); defer s.mu.Unlock(); return s.onTop }
 func (s *stubHost) SetAlwaysOnTop(on bool) bool   { s.mu.Lock(); s.onTop = on; s.mu.Unlock(); return on }
-func (s *stubHost) SyncPrefs(c config.Config)     { s.mu.Lock(); s.syncedTheme = c.Theme; s.mu.Unlock() }
-func (s *stubHost) WindowAction(string)           {}
+func (s *stubHost) SyncPrefs(c config.Config) {
+	s.mu.Lock()
+	s.syncedTheme = c.Theme
+	s.syncedMask = c.MaskAccounts
+	s.syncCalls++
+	s.mu.Unlock()
+}
+func (s *stubHost) WindowAction(string) {}
 func (s *stubHost) Quit() {
 	if s.quitCh != nil {
 		s.quitCh <- false
@@ -786,6 +794,132 @@ func TestCrossPlatformLoginItemsAndQuitShortcut(t *testing.T) {
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("/app.js missing cross-platform parity snippet %q", want)
+		}
+	}
+}
+
+func TestMaskAccountsEndpointPasswordTimeRemovalAndDarkSwitchTokens(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	host := &stubHost{}
+	h := NewHandler(mgr, host, "1.2.0-test")
+
+	// 1. Method & payload validation on /api/ui/mask-accounts.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ui/mask-accounts", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/ui/mask-accounts: expected 405, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/mask-accounts", bytes.NewBufferString("{bad")))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid JSON /api/ui/mask-accounts: expected 400, got %d", rec.Code)
+	}
+
+	// 2. Toggle on -> persists to config, broadcasts SyncPrefs, and does not spam logs.
+	mgr.LogBuffer().Clear()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/mask-accounts", bytes.NewBufferString(`{"on":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/ui/mask-accounts on=true failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !mgr.Config().MaskAccounts {
+		t.Fatalf("expected mgr.Config().MaskAccounts=true")
+	}
+	diskCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load persisted config: %v", err)
+	}
+	if !diskCfg.MaskAccounts {
+		t.Fatalf("expected disk config MaskAccounts=true")
+	}
+	host.mu.Lock()
+	gotMask, gotCalls := host.syncedMask, host.syncCalls
+	host.mu.Unlock()
+	if !gotMask || gotCalls != 1 {
+		t.Fatalf("expected SyncPrefs called once with MaskAccounts=true, got mask=%v calls=%d", gotMask, gotCalls)
+	}
+	if entries := mgr.LogBuffer().Entries(0); len(entries) != 0 {
+		t.Fatalf("expected SetMaskAccounts not to emit log noise, got %d entries", len(entries))
+	}
+
+	// Toggle off -> persists & broadcasts.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ui/mask-accounts", bytes.NewBufferString(`{"on":false}`)))
+	if rec.Code != http.StatusOK || mgr.Config().MaskAccounts {
+		t.Fatalf("POST /api/ui/mask-accounts on=false failed: code=%d mask=%v", rec.Code, mgr.Config().MaskAccounts)
+	}
+	host.mu.Lock()
+	gotMaskOff, gotCalls2 := host.syncedMask, host.syncCalls
+	host.mu.Unlock()
+	if gotMaskOff || gotCalls2 != 2 {
+		t.Fatalf("expected SyncPrefs called second time with MaskAccounts=false, got mask=%v calls=%d", gotMaskOff, gotCalls2)
+	}
+
+	// 3. Frontend asset contracts: global mask button, password freshness removal, dark switch tokens.
+	fetch := func(path string) string {
+		t.Helper()
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, r.Code)
+		}
+		return r.Body.String()
+	}
+
+	appJS := fetch("/app.js")
+	uiJS := fetch("/ui.js")
+	i18nJS := fetch("/i18n.js")
+	appCSS := fetch("/app.css")
+
+	if strings.Contains(appJS, "passwordFreshness") || strings.Contains(uiJS, "passwordFreshness") {
+		t.Errorf("passwordFreshness should be removed from frontend UI")
+	}
+	for _, want := range []string{
+		`data-act="toggle-mask-acct"`,
+		"/api/ui/mask-accounts",
+		"renderMaskedAccountHTML",
+		"renderTextWithMaskedAccounts",
+		"redactAccountsText",
+		"acct-input-masked",
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Errorf("/app.js missing %q", want)
+		}
+	}
+	for _, want := range []string{"'账号打码': 'Mask accounts'", "'账号已打码': 'Accounts masked'"} {
+		if !strings.Contains(i18nJS, want) {
+			t.Errorf("/i18n.js missing %q", want)
+		}
+	}
+
+	swStart := strings.Index(appCSS, "/* Toggle Switch (Magpie .lib-switch) */")
+	swEnd := strings.Index(appCSS, "/* Text Inputs & Search Filter */")
+	if swStart < 0 || swEnd <= swStart {
+		t.Fatalf(".lib-switch CSS block markers missing")
+	}
+	swCSS := appCSS[swStart:swEnd]
+	for _, want := range []string{"var(--sw-off)", "var(--sw-knob)", "var(--sw-on)", "var(--sw-knob-on)"} {
+		if !strings.Contains(swCSS, want) {
+			t.Errorf(".lib-switch CSS missing token %q", want)
+		}
+	}
+	if strings.Contains(swCSS, "#") || strings.Contains(swCSS, "var(--accent)") {
+		t.Errorf(".lib-switch CSS must not hardcode '#' colors or low-contrast dark var(--accent), got:\n%s", swCSS)
+	}
+	for _, want := range []string{".acct-blur", ".field-in.acct-input-masked:not(:focus)"} {
+		if !strings.Contains(appCSS, want) {
+			t.Errorf("/app.css missing account masking selector %q", want)
 		}
 	}
 }

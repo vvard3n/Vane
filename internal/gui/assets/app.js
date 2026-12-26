@@ -7,6 +7,7 @@ import {
   closeHelpPopover,
   closeMenus,
   closeModal,
+  collectConfiguredAccounts,
   copyText,
   esc,
   formatBytes,
@@ -16,8 +17,10 @@ import {
   openMenu,
   openModal,
   pasteText,
-  passwordFreshness,
+  redactAccountsText,
+  renderMaskedAccountHTML,
   renderSegsHTML,
+  renderTextWithMaskedAccounts,
   showToast,
   splitBytes,
   splitRate,
@@ -227,6 +230,55 @@ function ifaceFullLabel(iface) {
 
 function isTunnelActive() {
   return state.status.state === 'connected' || state.status.state === 'connecting';
+}
+
+function isMaskAccounts() {
+  return !!state.config?.mask_accounts;
+}
+
+function configuredAccounts() {
+  return collectConfiguredAccounts(state.config?.profiles);
+}
+
+function renderMaskAccountsBtnHTML({ sm = false } = {}) {
+  const on = isMaskAccounts();
+  const label = t(on ? '账号已打码' : '账号打码');
+  const cls = ['text', sm ? 'sm' : '', 'mask-acct-btn', on ? 'on' : ''].filter(Boolean).join(' ');
+  return `<button type="button" class="${cls}" data-act="toggle-mask-acct" aria-pressed="${on}" title="${esc(label)}">${on ? ICONS.eyeOff : ICONS.eye}<span>${esc(label)}</span></button>`;
+}
+
+function syncMaskAccountsButtons(root = document) {
+  const on = isMaskAccounts();
+  const label = t(on ? '账号已打码' : '账号打码');
+  const inner = `${on ? ICONS.eyeOff : ICONS.eye}<span>${esc(label)}</span>`;
+  root.querySelectorAll('[data-act="toggle-mask-acct"]').forEach((btn) => {
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = label;
+    btn.innerHTML = inner;
+  });
+}
+
+async function toggleMaskAccounts() {
+  if (!state.config) return;
+  const prev = !!state.config.mask_accounts;
+  const next = !prev;
+  state.config.mask_accounts = next;
+  syncMaskAccountsButtons(document);
+  render();
+  try {
+    await api('POST', '/api/ui/mask-accounts', { on: next });
+  } catch (err) {
+    if (state.config) state.config.mask_accounts = prev;
+    syncMaskAccountsButtons(document);
+    render();
+    showToast(t('保存失败：{err}', { err: err.message }), 'err', 4000);
+  }
+}
+
+function formatLogLineForCopy(e, accounts, masked) {
+  const msg = redactAccountsText(e?.message || '', accounts, masked);
+  return `[${e?.timestamp || ''}] [${e?.level || ''}] ${msg}`;
 }
 
 // ---- Core Actions ----
@@ -1024,6 +1076,8 @@ function renderActivity() {
   const { extra, visible } = partitionProfiles(state.activityConnsExpanded);
   const hasRowError = visible.some((p) => connStatus(p.id).state === 'error' && connStatus(p.id).last_error);
   const activeId = state.config.active_profile_id || '';
+  const masked = isMaskAccounts();
+  const accounts = configuredAccounts();
   const connKey = profiles.map((p) => {
     const cs = connStatus(p.id);
     return {
@@ -1034,7 +1088,6 @@ function renderActivity() {
       outbound_interface: cs.outbound_interface || p.outbound_interface || '',
       ifaceLabel: ifaceLabel(cs.outbound_interface || p.outbound_interface || ''),
       enabled: !!p.enabled,
-      pwdAt: p.password_updated_at || '',
       canPwd: profileSupportsPassword(p),
       state: cs.state || 'disconnected',
       local_ip: cs.local_ip || '',
@@ -1056,6 +1109,7 @@ function renderActivity() {
     sysProxyErr: st.system_proxy_error || '',
     busy: state.busy,
     tab: state.trafficTab,
+    masked,
   });
 
   if (root.dataset.structKey === structKey && root.querySelector('#actTrafficList')) {
@@ -1087,7 +1141,7 @@ function renderActivity() {
         if (liveConn && cs.cipher_suite) subParts.push(cs.cipher_suite.toUpperCase());
         subParts.push(ifaceLabel(ifName));
         const subHTML = liveErr && cs.last_error
-          ? `<div class="sub gw-conn-err">${esc(cs.last_error)}${p.server ? ` · ${esc(p.server)}` : ''}</div>`
+          ? `<div class="sub gw-conn-err">${renderTextWithMaskedAccounts(cs.last_error, accounts, masked, t('账号已打码'))}${p.server ? ` · ${esc(p.server)}` : ''}</div>`
           : `<div class="sub">${esc(subParts.join(' · '))}</div>`;
 
         return `<div class="row gw-conn-row" data-pid="${esc(p.id)}">
@@ -1111,7 +1165,7 @@ function renderActivity() {
       }).join('');
 
   root.innerHTML = `
-    ${st.last_error && !hasRowError ? `<div class="panel-err">${esc(st.last_error)}</div>` : ''}
+    ${st.last_error && !hasRowError ? `<div class="panel-err">${renderTextWithMaskedAccounts(st.last_error, accounts, masked, t('账号已打码'))}</div>` : ''}
 
     <section class="list gw-card">
       <div class="gw-bar">
@@ -1262,9 +1316,11 @@ function renderConnection() {
   const root = document.getElementById('view-connection');
   if (!root || !state.config) return;
   const profiles = state.config.profiles || [];
+  const masked = isMaskAccounts();
   const renderKey = JSON.stringify({
     activeId: state.config.active_profile_id,
     busy: state.busy,
+    masked,
     profiles: profiles.map((p) => {
       const cs = connStatus(p.id);
       return {
@@ -1276,7 +1332,6 @@ function renderConnection() {
         username: p.username,
         outbound_interface: p.outbound_interface,
         iface: ifaceLabel(p.outbound_interface),
-        fresh: passwordFreshness(p.password_updated_at).label,
         fallback_direct: !!p.fallback_direct,
         state: cs.state,
         local_ip: cs.local_ip || '',
@@ -1290,7 +1345,10 @@ function renderConnection() {
   root.innerHTML = `
     <div class="row-head">
       <span class="page-desc">可同时开启多个 VPN 连接（IKEv2 / Cisco AnyConnect），在「规则」页为每条规则指定走哪个连接。</span>
-      <button type="button" class="text primary" id="connAdd">${ICONS.plus}<span>新建配置</span></button>
+      <div class="row-head-acts">
+        ${renderMaskAccountsBtnHTML()}
+        <button type="button" class="text primary" id="connAdd">${ICONS.plus}<span>${esc(t('新建配置'))}</span></button>
+      </div>
     </div>
 
     <section class="list">
@@ -1309,12 +1367,13 @@ function renderConnection() {
                 const isAC = proto === 'anyconnect';
                 const supportsPwd = profileSupportsPassword(p);
                 const authBadge = isAC ? (String(p.cookie || '').trim() ? 'Cookie' : '账号') : (p.auth_mode === 'psk' ? 'PSK' : 'EAP');
-                const fresh = passwordFreshness(p.password_updated_at);
-                const subParts = [p.server || '未配置服务器'];
-                if (isAC && p.auth_group) subParts.push(`组 ${p.auth_group}`);
-                if (supportsPwd && p.username) subParts.push(p.username);
-                subParts.push(ifaceLabel(p.outbound_interface));
-                if (liveConn && cs.local_ip) subParts.push(cs.local_ip);
+                const subPartsHTML = [esc(p.server || '未配置服务器')];
+                if (isAC && p.auth_group) subPartsHTML.push(esc(`组 ${p.auth_group}`));
+                if (supportsPwd && p.username) {
+                  subPartsHTML.push(masked ? renderMaskedAccountHTML(p.username, t('账号已打码')) : esc(p.username));
+                }
+                subPartsHTML.push(esc(ifaceLabel(p.outbound_interface)));
+                if (liveConn && cs.local_ip) subPartsHTML.push(esc(cs.local_ip));
                 const tileCls = liveConn ? 'green' : liveDial ? 'amber' : liveErr ? 'red' : '';
                 return `<div class="row conn-row" data-pid="${esc(p.id)}" tabindex="0">
                   <div class="ic-tile ${tileCls}">
@@ -1330,15 +1389,14 @@ function renderConnection() {
                           : liveDial
                           ? `<span class="badge amber">连接中...</span>`
                           : liveErr
-                          ? `<span class="badge red" title="${esc(cs.last_error || '')}">连接失败</span>`
+                          ? `<span class="badge red" title="${esc(redactAccountsText(cs.last_error || '', configuredAccounts(), masked))}">连接失败</span>`
                           : ''
                       }
                       <span class="badge sq mono">${esc(protocolLabel(proto))}</span>
                       <span class="badge sq mono">${esc(authBadge)}</span>
                       ${p.fallback_direct ? `<span class="badge sq">${esc(t('断开直连'))}</span>` : ''}
-                      ${supportsPwd ? `<span class="badge sq ${fresh.isToday ? 'green' : 'amber'}">${esc(fresh.label)}</span>` : ''}
                     </div>
-                    <div class="sub mono">${esc(subParts.join(' · '))}</div>
+                    <div class="sub mono">${subPartsHTML.join(' · ')}</div>
                   </div>
                   <div class="profile-acts">
                     ${
@@ -2056,6 +2114,7 @@ function renderLogs() {
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--fg-2)">
               <input type="checkbox" id="logAutoChk" style="accent-color:var(--accent)" ${state.logAutoScroll ? 'checked' : ''}> 自动滚动
             </label>
+            ${renderMaskAccountsBtnHTML()}
             <button type="button" class="text" id="logCopy">复制</button>
             <button type="button" class="text" id="logClear">清空</button>
           </div>
@@ -2073,7 +2132,9 @@ function renderLogs() {
     root.querySelector('#logFilterIn')?.addEventListener('input', (e) => { state.logFilter = e.target.value; renderLogs(); });
     root.querySelector('#logAutoChk')?.addEventListener('change', (e) => { state.logAutoScroll = e.target.checked; });
     root.querySelector('#logCopy')?.addEventListener('click', async () => {
-      const txt = filteredLogs().map((e) => `[${e.timestamp}] [${e.level}] ${e.message}`).join('\n');
+      const accts = configuredAccounts();
+      const masked = isMaskAccounts();
+      const txt = filteredLogs().map((e) => formatLogLineForCopy(e, accts, masked)).join('\n');
       if (await copyText(txt)) showToast('已复制日志到剪贴板', 'ok');
     });
     root.querySelector('#logClear')?.addEventListener('click', async () => {
@@ -2099,8 +2160,12 @@ function renderLogs() {
     autoChk.checked = state.logAutoScroll;
   }
 
+  syncMaskAccountsButtons(root);
+
   const verbose = state.config?.verbose_log ? '1' : '0';
-  const logKey = `${state.logLevel}\n${state.logFilter}\n${state.logs.length}\n${state.lastLogId}\n${verbose}`;
+  const masked = isMaskAccounts();
+  const accounts = configuredAccounts();
+  const logKey = `${state.logLevel}\n${state.logFilter}\n${state.logs.length}\n${state.lastLogId}\n${verbose}\n${masked ? '1' : '0'}\n${accounts.join('\x00')}`;
   if (box.dataset.logKey === logKey) return;
   box.dataset.logKey = logKey;
 
@@ -2119,7 +2184,7 @@ function renderLogs() {
             (e) => `<div class="log-line">
               <span class="log-ts">${esc(e.timestamp)}</span>
               <span class="log-lvl ${esc(e.level.toUpperCase())}">${esc(e.level.toUpperCase())}</span>
-              <span class="log-msg">${esc(e.message)}</span>
+              <span class="log-msg">${renderTextWithMaskedAccounts(e.message, accounts, masked, t('账号已打码'))}</span>
             </div>`
           )
           .join('');
@@ -3022,7 +3087,9 @@ function renderSettings() {
 
   root.querySelector('#aboutCopyLogs')?.addEventListener('click', async () => {
     const entries = await api('GET', '/api/logs?since=0').catch(() => state.logs);
-    const txt = (entries || []).map((e) => `[${e.timestamp}] [${e.level}] ${e.message}`).join('\n');
+    const accts = configuredAccounts();
+    const masked = isMaskAccounts();
+    const txt = (entries || []).map((e) => formatLogLineForCopy(e, accts, masked)).join('\n');
     if (await copyText(txt)) showToast(t('已复制全部日志'), 'ok');
   });
 
@@ -3098,17 +3165,24 @@ function patchPanelLive(root) {
   const onlineCount = onlineConnectionCount();
 
   // Connection tab live row subtitles
+  const masked = isMaskAccounts();
+  const accounts = configuredAccounts();
   root.querySelectorAll('[data-panel-conn-sub]').forEach((el) => {
     const pid = el.dataset.panelConnSub;
     const cs = connStatus(pid);
     const liveConn = cs.state === 'connected';
     const liveErr = cs.state === 'error';
-    const nextTxt = liveErr && cs.last_error
-      ? cs.last_error
-      : liveConn
-      ? [t('已连接'), cs.local_ip || '', formatUptime(cs.connected_at)].filter(Boolean).join(' · ')
-      : t(statusText(cs.state));
-    if (el.textContent !== nextTxt) el.textContent = nextTxt;
+    const nextHTML = liveErr && cs.last_error
+      ? renderTextWithMaskedAccounts(cs.last_error, accounts, masked, t('账号已打码'))
+      : esc(
+          liveConn
+            ? [t('已连接'), cs.local_ip || '', formatUptime(cs.connected_at)].filter(Boolean).join(' · ')
+            : t(statusText(cs.state))
+        );
+    if (el.dataset.subHtml !== nextHTML) {
+      el.dataset.subHtml = nextHTML;
+      el.innerHTML = nextHTML;
+    }
   });
 
   // Usage tab live stats, chart, and domain breakdown
@@ -3193,7 +3267,7 @@ function patchPanelLive(root) {
     if (listEl) {
       const rows = panelFilteredLogs();
       const verbose = state.config?.verbose_log ? '1' : '0';
-      const logKey = `${state.panelLogLevel}\n${state.logs.length}\n${state.lastLogId}\n${verbose}`;
+      const logKey = `${state.panelLogLevel}\n${state.logs.length}\n${state.lastLogId}\n${verbose}\n${masked ? '1' : '0'}\n${accounts.join('\x00')}`;
       if (listEl.dataset.logKey !== logKey) {
         const prevCount = Number(listEl.dataset.count || 0);
         listEl.dataset.logKey = logKey;
@@ -3214,7 +3288,7 @@ function patchPanelLive(root) {
                   <span class="log-lvl ${esc(lvl)}">${esc(lvl)}</span>
                   <span class="panel-log-ts">${esc(e.timestamp)}</span>
                 </div>
-                <div class="panel-log-msg">${esc(e.message)}</div>
+                <div class="panel-log-msg">${renderTextWithMaskedAccounts(e.message, accounts, masked, t('账号已打码'))}</div>
               </div>`;
             })
             .join('');
@@ -3270,7 +3344,6 @@ function renderPanel(force = false) {
         cs.local_ip || '',
         cs.last_error || '',
         profileSupportsPassword(x),
-        passwordFreshness(x.password_updated_at).label,
       ];
     }),
     mode: state.config.routing_mode,
@@ -3279,6 +3352,7 @@ function renderPanel(force = false) {
     pwdProfileID: pwdTarget ? pwdTarget.id : '',
     pwdPlain: state.panelPwdPlain,
     busy: state.busy,
+    masked: isMaskAccounts(),
   });
 
   if (!force && root.childElementCount > 0 && root.dataset.structKey === structKey) {
@@ -3308,9 +3382,8 @@ function renderPanel(force = false) {
           const proto = normalizeProtocol(cs.protocol || x.protocol);
           const isDef = x.id === activeId;
           const canPwd = profileSupportsPassword(x);
-          const fresh = canPwd ? passwordFreshness(x.password_updated_at) : null;
           const pwdOpen = pwdTarget?.id === x.id;
-          const pwdTitle = canPwd ? `${t('改密码')} · ${fresh.label}` : '';
+          const pwdTitle = canPwd ? t('改密码') : '';
           const subCls = liveErr ? ' err' : liveConn ? ' connected' : liveDial ? ' connecting' : '';
           const inlinePwdHTML = pwdOpen
             ? `<div class="panel-pwd" data-pwd-pid="${esc(x.id)}">
@@ -3382,7 +3455,7 @@ function renderPanel(force = false) {
       : '';
 
     bodyHTML = `
-      ${st.last_error && !hasRowErr ? `<div class="panel-err">${esc(st.last_error)}</div>` : ''}
+      ${st.last_error && !hasRowErr ? `<div class="panel-err">${renderTextWithMaskedAccounts(st.last_error, configuredAccounts(), isMaskAccounts(), t('账号已打码'))}</div>` : ''}
       <section class="list">
         ${connRowsHTML}
         ${foldHTML}
@@ -3682,7 +3755,9 @@ function renderPanel(force = false) {
       showToast(t('暂无可复制的日志'), 'warn');
       return;
     }
-    const txt = rows.map((e) => `[${e.timestamp}] [${e.level}] ${e.message}`).join('\n');
+    const accts = configuredAccounts();
+    const masked = isMaskAccounts();
+    const txt = rows.map((e) => formatLogLineForCopy(e, accts, masked)).join('\n');
     if (await copyText(txt)) showToast(t('已复制日志到剪贴板'), 'ok');
   });
   root.querySelector('#panelLogClear')?.addEventListener('click', async () => {
@@ -3835,11 +3910,18 @@ function openProfileEditorModal(draft, isNew) {
     const protoSub = isAC ? 'Cisco AnyConnect' : 'IKEv2 VPN';
     const profiles = state.config?.profiles || [];
     const canDelete = profiles.length > 1;
-    const supportsPwd = profileSupportsPassword(draft);
-    const fresh = passwordFreshness(draft.password_updated_at);
     const headTitle = draft.name.trim() || (isNew ? t('新建配置') : t('未命名配置'));
 
+    const syncUserMask = () => {
+      const userEl = dlg.querySelector('#peUser');
+      if (userEl) {
+        userEl.classList.toggle('acct-input-masked', isMaskAccounts() && String(userEl.value || '').trim().length > 0);
+      }
+      syncMaskAccountsButtons(dlg);
+    };
+
     const syncLive = () => {
+      syncUserMask();
       const tileEl = dlg.querySelector('#peHeadTile');
       const metaEl = dlg.querySelector('#peLiveMeta');
       const swEl = dlg.querySelector('#peSwitch');
@@ -3865,6 +3947,8 @@ function openProfileEditorModal(draft, isNew) {
       const liveDial = cs.state === 'connecting';
       const liveErr = cs.state === 'error';
       const swOn = liveConn || liveDial || liveErr;
+      const masked = isMaskAccounts();
+      const accounts = collectConfiguredAccounts([...profiles, draft]);
 
       tileEl.className = `ic-tile sm${liveConn ? ' green' : liveDial ? ' amber' : liveErr ? ' red' : ''}`;
       tileEl.innerHTML = liveConn ? ICONS.shieldCheck : ICONS.shield;
@@ -3882,7 +3966,9 @@ function openProfileEditorModal(draft, isNew) {
         metaEl.className = 'profile-live-meta';
         metaEl.textContent = draft.server || '';
       }
-      metaEl.title = liveErr ? (cs.last_error || metaEl.textContent) : metaEl.textContent;
+      metaEl.title = liveErr
+        ? redactAccountsText(cs.last_error || metaEl.textContent, accounts, masked)
+        : metaEl.textContent;
 
       swEl.classList.toggle('on', swOn);
       swEl.setAttribute('aria-checked', String(swOn));
@@ -3890,7 +3976,7 @@ function openProfileEditorModal(draft, isNew) {
 
       if (liveErr && cs.last_error) {
         errEl.hidden = false;
-        errEl.textContent = cs.last_error;
+        errEl.innerHTML = renderTextWithMaskedAccounts(cs.last_error, accounts, masked, t('账号已打码'));
       } else {
         errEl.hidden = true;
         errEl.textContent = '';
@@ -3908,6 +3994,7 @@ function openProfileEditorModal(draft, isNew) {
           </div>
         </div>
         <div class="profile-head-right">
+          ${renderMaskAccountsBtnHTML({ sm: true })}
           <span class="profile-live-meta" id="peLiveMeta"></span>
           <button type="button" class="lib-switch" id="peSwitch" role="switch" aria-checked="false" aria-label="${esc(t(isNew ? '保存后自动连接' : '连接或断开此隧道'))}" title="${esc(t(isNew ? '保存后自动连接' : '连接或断开此隧道'))}"><i></i></button>
         </div>
@@ -3961,7 +4048,7 @@ function openProfileEditorModal(draft, isNew) {
                         </div>`
                      : `<label for="peUser">用户名</label>
                         <div class="detail-field">
-                          <input type="text" class="field-in" id="peUser" placeholder="AnyConnect 账号" value="${esc(draft.username || '')}">
+                          <input type="text" class="field-in${isMaskAccounts() && String(draft.username || '').trim() ? ' acct-input-masked' : ''}" id="peUser" placeholder="AnyConnect 账号" value="${esc(draft.username || '')}">
                         </div>
                         <label for="pePwd">密码</label>
                         <div class="detail-field">
@@ -3969,7 +4056,6 @@ function openProfileEditorModal(draft, isNew) {
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="AnyConnect 密码" value="${esc(draft.password || '')}">
                             <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
-                          ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
                  }`
               : `<label for="peRemote">远程 ID</label>
@@ -3986,7 +4072,7 @@ function openProfileEditorModal(draft, isNew) {
                    !isPSK
                      ? `<label for="peUser">用户名</label>
                         <div class="detail-field">
-                          <input type="text" class="field-in" id="peUser" placeholder="IKEv2 账号" value="${esc(draft.username)}">
+                          <input type="text" class="field-in${isMaskAccounts() && String(draft.username || '').trim() ? ' acct-input-masked' : ''}" id="peUser" placeholder="IKEv2 账号" value="${esc(draft.username)}">
                         </div>
                         <label for="pePwd">密码</label>
                         <div class="detail-field">
@@ -3994,7 +4080,6 @@ function openProfileEditorModal(draft, isNew) {
                             <input type="${showPwd ? 'text' : 'password'}" class="field-in" id="pePwd" placeholder="IKEv2 密码" value="${esc(draft.password)}">
                             <button type="button" class="text icon-only" id="peEye" title="${showPwd ? '隐藏密码' : '显示密码'}">${showPwd ? ICONS.eyeOff : ICONS.eye}</button>
                           </div>
-                          ${!isNew && supportsPwd ? `<span class="detail-hint ${fresh.isToday ? 'ok' : 'warn'}">${esc(fresh.label)}</span>` : ''}
                         </div>`
                      : `<label for="pePsk">共享密钥</label>
                         <div class="detail-field">
@@ -4171,6 +4256,10 @@ function openProfileEditorModal(draft, isNew) {
       if (headName) headName.textContent = draft.name.trim() || (isNew ? t('新建配置') : t('未命名配置'));
       updateCrumbName();
     });
+    dlg.querySelector('#peUser')?.addEventListener('input', (e) => {
+      draft.username = e.target.value;
+      syncUserMask();
+    });
 
     dlg.querySelector('#peSwitch')?.addEventListener('click', () => {
       if (isNew) {
@@ -4300,6 +4389,14 @@ function bindSegs(container, handlers) {
 // ---- Shell Chrome Events (Sidebar Toggle, Resize, Top Actions, Shortcuts) ----
 
 function initChrome() {
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-act="toggle-mask-acct"]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleMaskAccounts();
+  });
+
   if (isPanel) {
     document.body.classList.remove('window', 'side-nav');
     document.body.classList.add('panel');

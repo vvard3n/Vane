@@ -72,6 +72,8 @@ const EN_DICT = {
   '编辑': 'Edit',
   '删除': 'Delete',
   '启用': 'Enable',
+  '账号打码': 'Mask accounts',
+  '账号已打码': 'Accounts masked',
 
   // Settings › General
   '外观': 'Appearance',

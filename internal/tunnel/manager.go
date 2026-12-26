@@ -470,6 +470,23 @@ func (m *Manager) UpdatePassword(profileID, password string, reconnect bool) err
 	return nil
 }
 
+// SetMaskAccounts persists the global account-masking UI preference without touching tunnels or spamming config logs.
+func (m *Manager) SetMaskAccounts(on bool) error {
+	m.mu.Lock()
+	next := m.cloneConfigLocked()
+	next.MaskAccounts = on
+	m.mu.Unlock()
+
+	if err := config.Save(m.configPath, next); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.cfg.MaskAccounts = on
+	m.mu.Unlock()
+	return nil
+}
+
 func ruleHitKey(r config.Rule) string {
 	return strings.ToUpper(strings.TrimSpace(r.Type)) + "\x00" + strings.TrimSpace(r.Value)
 }
