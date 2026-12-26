@@ -1027,16 +1027,6 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
 .panel-kv + .panel-kv { border-top: 1px solid var(--line-2); }
 .panel-kv .k { color: var(--muted); flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .panel-kv .v { color: var(--fg); overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; text-align: right; }
-.panel-kv-btn {
-  padding: 0;
-  height: auto;
-  font-size: 11.5px;
-  font-weight: 500;
-  text-align: right;
-  border-radius: 4px;
-}
-.panel-kv-btn:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
-.panel-kv-btn:disabled { opacity: .7; }
 
 .panel-conn-row {
   display: flex;
@@ -1045,8 +1035,14 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
   padding: 9px 12px;
   min-height: 44px;
 }
-.panel-conn-row + .panel-conn-row { border-top: 1px solid var(--line-2); }
+.panel-conn-row + .panel-conn-row,
+.panel-pwd + .panel-conn-row { border-top: 1px solid var(--line-2); }
 .panel-conn-row .gw-dot { margin-top: 6px; }
+.panel-conn-acts {
+  display: inline-flex; align-items: center; gap: 6px;
+  align-self: center; flex: none;
+}
+.panel-conn-acts .text.on { color: var(--fg); background: var(--pill); }
 .panel-conn-row .lib-switch { align-self: center; }
 .panel-conn-row .who { min-width: 0; flex: 1; }
 .panel-conn-row .name {
@@ -1090,9 +1086,11 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
 
 .panel-pwd {
   padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--card-2);
+  border-top: 1px solid var(--line-2);
 }
 .panel-pwd-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; }
+.panel-pwd-head > span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .panel-pwd-row { display: flex; align-items: center; gap: 5px; }
 .panel-pwd-row input { flex: 1; min-width: 0; }
 .panel-pwd-acts { display: flex; align-items: center; gap: 6px; }
@@ -1447,6 +1445,13 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
 .form-inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .form-inline > input, .form-inline > .pick-btn { flex: 1; min-width: 0; }
 .form-err { font-size: 11.5px; color: var(--red); }
+
+/* ---- Quick Password Modal ---- */
+.ehead.qp-head h2 { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
+.ehead.qp-head .icon { flex: none; }
+.ebody.qp-body { padding: 12px 18px 16px; gap: 10px; }
+.qp-field { display: flex; flex-direction: column; gap: 6px; }
+.qp-tools { display: flex; align-items: center; justify-content: flex-end; }
 
 /* ---- Custom Popover Menu (Magpie .pop) ---- */
 .pop {

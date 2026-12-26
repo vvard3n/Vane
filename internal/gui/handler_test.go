@@ -461,13 +461,26 @@ func TestTrayPanelMagpieLayoutAssets(t *testing.T) {
 		`data-panel-tab="connection"`,
 		`data-panel-tab="usage"`,
 		`data-panel-tab="logs"`,
-		`id="panelPwdToggle"`,
+		`panel-conn-acts`,
+		`data-act="pwd"`,
+		`data-pwd-pid=`,
+		`panelPwdProfileID`,
+		`updatePassword(pwdTarget.id`,
 		`id="panelCopyCmd"`,
 		`id="panelOpenMain"`,
 		`id="panelQuit"`,
 	} {
 		if !strings.Contains(panelSrc, want) {
 			t.Errorf("renderPanel missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`id="panelPwdToggle"`,
+		`id="panelPwdQuickLink"`,
+		"panelShowPwd",
+	} {
+		if strings.Contains(panelSrc, forbidden) {
+			t.Errorf("renderPanel should not contain %q", forbidden)
 		}
 	}
 
@@ -482,6 +495,9 @@ func TestTrayPanelMagpieLayoutAssets(t *testing.T) {
 	mainPos := strings.Index(headBlock, `id="panelOpenMain"`)
 	if cmdPos < 0 || mainPos < 0 || cmdPos >= mainPos {
 		t.Errorf("expected #panelCopyCmd to appear left of #panelOpenMain in panel header:\n%s", headBlock)
+	}
+	if strings.Contains(headBlock, `panelPwdToggle`) {
+		t.Errorf("expected panel header not to contain panelPwdToggle:\n%s", headBlock)
 	}
 	if strings.Contains(headBlock, `t('控制台')`) {
 		t.Errorf("expected #panelOpenMain to be icon-only without label text:\n%s", headBlock)
@@ -523,7 +539,7 @@ func TestTrayPanelMagpieLayoutAssets(t *testing.T) {
 		t.Fatalf("modal CSS section marker not found")
 	}
 	panelCSS := appCSS[cssStart : cssStart+cssEnd]
-	for _, want := range []string{".panel-brand", ".panel-tabs", ".panel-tab", ".panel-body", ".panel-body.has-scroll", "body.panel .segs", ".panel-quit"} {
+	for _, want := range []string{".panel-brand", ".panel-tabs", ".panel-tab", ".panel-body", ".panel-body.has-scroll", "body.panel .segs", ".panel-quit", ".panel-conn-acts", ".panel-pwd + .panel-conn-row", ".panel-pwd"} {
 		if !strings.Contains(panelCSS, want) {
 			t.Errorf("/app.css tray panel section missing %q", want)
 		}
@@ -645,5 +661,92 @@ func TestConnectionListAndDetailCardAssets(t *testing.T) {
 	}
 	if strings.Contains(appCSS[detailCSSStart:detailCSSEnd], "#") {
 		t.Errorf("detail modal CSS should use design tokens only, found '#'")
+	}
+}
+
+func TestQuickPasswordModalAssets(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	h := NewHandler(mgr, &stubHost{}, "0.2.0-test")
+
+	fetch := func(path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	appJS := fetch("/app.js")
+	qpStart := strings.Index(appJS, "function openQuickPasswordModal(")
+	qpEnd := strings.Index(appJS, "function openProfileEditorModal(")
+	if qpStart < 0 || qpEnd <= qpStart {
+		t.Fatalf("openQuickPasswordModal block markers missing")
+	}
+	qpSrc := appJS[qpStart:qpEnd]
+	for _, want := range []string{
+		"更新 {name} 密码",
+		"更新 VPN 密码",
+		"qp-head",
+		"qp-body",
+		"qp-tools",
+		"qpClose",
+		"qpPaste",
+		"qpInput",
+		"qpEye",
+		"qpReconn",
+		"qpCancel",
+		"qpSubmit",
+	} {
+		if !strings.Contains(qpSrc, want) {
+			t.Errorf("openQuickPasswordModal missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"快速更新 VPN 密码",
+		"适用于每日轮换",
+		"目标配置",
+		"qpProfPick",
+		"当前启用",
+		"未填服务器",
+		">新密码<",
+	} {
+		if strings.Contains(qpSrc, forbidden) {
+			t.Errorf("openQuickPasswordModal should not contain %q", forbidden)
+		}
+	}
+
+	i18nJS := fetch("/i18n.js")
+	for _, want := range []string{"'更新 {name} 密码'", "'更新 VPN 密码'"} {
+		if !strings.Contains(i18nJS, want) {
+			t.Errorf("/i18n.js missing %q", want)
+		}
+	}
+
+	appCSS := fetch("/app.css")
+	qpCSSStart := strings.Index(appCSS, "/* ---- Quick Password Modal ---- */")
+	qpCSSEnd := strings.Index(appCSS, "/* ---- Custom Popover Menu (Magpie .pop) ---- */")
+	if qpCSSStart < 0 || qpCSSEnd <= qpCSSStart {
+		t.Fatalf("quick password modal CSS markers missing")
+	}
+	qpCSS := appCSS[qpCSSStart:qpCSSEnd]
+	for _, want := range []string{".ehead.qp-head h2", ".ebody.qp-body", ".qp-tools"} {
+		if !strings.Contains(qpCSS, want) {
+			t.Errorf("/app.css missing %q", want)
+		}
+	}
+	if strings.Contains(qpCSS, "#") {
+		t.Errorf("quick password modal CSS should use design tokens only, found '#'")
 	}
 }

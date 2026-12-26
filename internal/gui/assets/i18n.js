@@ -342,6 +342,8 @@ const EN_DICT = {
   '已清空日志': 'Logs cleared',
   '暂无可复制的日志': 'No logs to copy',
   '更新「{name}」密码': 'Update password for {name}',
+  '更新 {name} 密码': 'Update password for {name}',
+  '更新 VPN 密码': 'Update VPN password',
   '默认连接': 'Default Connection',
   '{n} 个连接在线': '{n} connections online',
   '切换配置': 'Profile',

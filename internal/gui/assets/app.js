@@ -85,7 +85,7 @@ const state = {
   panelTab: 'connection',
   panelUsageMetric: 'down',
   panelLogLevel: 'ALL',
-  panelShowPwd: false,
+  panelPwdProfileID: '',
   panelPwdVal: '',
   panelPwdPlain: false,
 
@@ -3255,11 +3255,15 @@ function renderPanel(force = false) {
   const multi = profiles.length > 1;
   const onlineCount = onlineConnectionCount();
   const { extra: panelExtra, visible: panelVisible } = partitionProfiles(state.panelConnsExpanded);
-  const p = activeProfile();
-  const canPwd = profileSupportsPassword(p);
-  const fresh = passwordFreshness(p?.password_updated_at);
   const activeId = state.config.active_profile_id || '';
   const hasRowErr = panelVisible.some((x) => connStatus(x.id).state === 'error' && connStatus(x.id).last_error);
+  const pwdTarget = state.panelTab === 'connection' && state.panelPwdProfileID
+    ? panelVisible.find((x) => x.id === state.panelPwdProfileID && profileSupportsPassword(x))
+    : null;
+  if (state.panelPwdProfileID && state.panelTab === 'connection' && !pwdTarget) {
+    state.panelPwdProfileID = '';
+    state.panelPwdVal = '';
+  }
 
   const structKey = JSON.stringify({
     tab: state.panelTab,
@@ -3275,14 +3279,22 @@ function renderPanel(force = false) {
     panelExpanded: state.panelConnsExpanded,
     profiles: profiles.map((x) => {
       const cs = connStatus(x.id);
-      return [x.id, x.name, cs.protocol || x.protocol, x.server, cs.state || 'disconnected', cs.local_ip || '', cs.last_error || ''];
+      return [
+        x.id,
+        x.name,
+        cs.protocol || x.protocol,
+        x.server,
+        cs.state || 'disconnected',
+        cs.local_ip || '',
+        cs.last_error || '',
+        profileSupportsPassword(x),
+        passwordFreshness(x.password_updated_at).label,
+      ];
     }),
-    canPwd,
-    fresh: fresh.label,
     mode: state.config.routing_mode,
     sysProxyActive: !!st.system_proxy_active,
     sysProxyErr: st.system_proxy_error || '',
-    showPwd: state.panelShowPwd,
+    pwdProfileID: pwdTarget ? pwdTarget.id : '',
     pwdPlain: state.panelPwdPlain,
     busy: state.busy,
   });
@@ -3301,25 +3313,6 @@ function renderPanel(force = false) {
   const pwdFocused = document.activeElement?.id === 'panelPwdInput';
   const selStart = pwdFocused ? document.activeElement.selectionStart : 0;
 
-  const pwdCardHTML = state.panelShowPwd
-    ? `<section class="list panel-pwd">
-        <div class="panel-pwd-head">
-          <span>${esc(t('更新「{name}」密码', { name: activeProfileName() }))}</span>
-          <button type="button" class="text soft-accent sm" id="panelPwdPaste" style="height:20px;padding:0 7px;font-size:11px">${esc(t('粘贴'))}</button>
-        </div>
-        <div class="panel-pwd-row">
-          <input type="${state.panelPwdPlain ? 'text' : 'password'}" class="field-in" id="panelPwdInput" placeholder="${esc(t('输入或粘贴新密码'))}" value="${esc(state.panelPwdVal)}" style="height:26px;font-size:12px">
-          <button type="button" class="text sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
-        </div>
-        <div class="panel-pwd-acts">
-          <button type="button" class="text sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('仅保存'))}</button>
-          <button type="button" class="text primary sm" id="panelPwdSaveConn" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('保存并重连'))}</button>
-          <span style="flex:1"></span>
-          <button type="button" class="text sm" id="panelPwdCancel">${esc(t('取消'))}</button>
-        </div>
-      </section>`
-    : '';
-
   let bodyHTML = '';
   if (state.panelTab === 'connection') {
     const connRowsHTML = profiles.length === 0
@@ -3332,7 +3325,33 @@ function renderPanel(force = false) {
           const swOn = liveConn || liveDial || liveErr;
           const proto = normalizeProtocol(cs.protocol || x.protocol);
           const isDef = x.id === activeId;
+          const canPwd = profileSupportsPassword(x);
+          const fresh = canPwd ? passwordFreshness(x.password_updated_at) : null;
+          const pwdOpen = pwdTarget?.id === x.id;
+          const pwdTitle = canPwd ? `${t('改密码')} · ${fresh.label}` : '';
           const subCls = liveErr ? ' err' : liveConn ? ' connected' : liveDial ? ' connecting' : '';
+          const inlinePwdHTML = pwdOpen
+            ? `<div class="panel-pwd" data-pwd-pid="${esc(x.id)}">
+                <div class="panel-pwd-head">
+                  <span>${esc(t('更新 {name} 密码', { name: x.name }))}</span>
+                  <button type="button" class="text soft-accent sm" id="panelPwdPaste" style="height:20px;padding:0 7px;font-size:11px">${esc(t('粘贴'))}</button>
+                </div>
+                <div class="panel-pwd-row">
+                  <input type="${state.panelPwdPlain ? 'text' : 'password'}" class="field-in" id="panelPwdInput" placeholder="${esc(t('输入或粘贴新密码'))}" value="${esc(state.panelPwdVal)}" style="height:26px;font-size:12px">
+                  <button type="button" class="text sm icon-only" id="panelPwdEye" title="${state.panelPwdPlain ? '隐藏' : '显示'}">${state.panelPwdPlain ? ICONS.eyeOff : ICONS.eye}</button>
+                </div>
+                <div class="panel-pwd-acts">
+                  ${
+                    swOn
+                      ? `<button type="button" class="text sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('仅保存'))}</button>
+                         <button type="button" class="text primary sm" id="panelPwdSaveConn" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('保存并重连'))}</button>`
+                      : `<button type="button" class="text primary sm" id="panelPwdSaveOnly" ${!state.panelPwdVal || state.busy ? 'disabled' : ''}>${esc(t('保存'))}</button>`
+                  }
+                  <span style="flex:1"></span>
+                  <button type="button" class="text sm" id="panelPwdCancel">${esc(t('取消'))}</button>
+                </div>
+              </div>`
+            : '';
           return `<div class="panel-conn-row" data-pid="${esc(x.id)}">
             <i class="gw-dot sm ${esc(cs.state)}" aria-hidden="true"></i>
             <div class="who">
@@ -3343,8 +3362,15 @@ function renderPanel(force = false) {
               </div>
               <div class="sub${subCls}" data-panel-conn-sub="${esc(x.id)}"></div>
             </div>
-            <button type="button" class="lib-switch sm${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(x.name)}" ${state.busy ? 'disabled' : ''}><i></i></button>
-          </div>`;
+            <div class="panel-conn-acts">
+              ${
+                canPwd
+                  ? `<button type="button" class="text sm icon-only${pwdOpen ? ' on' : ''}" data-act="pwd" title="${esc(pwdTitle)}" aria-label="${esc(pwdTitle)}" aria-expanded="${pwdOpen}" ${state.busy ? 'disabled' : ''}>${ICONS.key}</button>`
+                  : ''
+              }
+              <button type="button" class="lib-switch sm${swOn ? ' on' : ''}" data-act="switch" role="switch" aria-checked="${swOn}" aria-label="${esc(x.name)}" ${state.busy ? 'disabled' : ''}><i></i></button>
+            </div>
+          </div>${inlinePwdHTML}`;
         }).join('');
 
     const showFold = profiles.length === 0 || panelExtra.length > 0 || multi;
@@ -3374,7 +3400,6 @@ function renderPanel(force = false) {
       : '';
 
     bodyHTML = `
-      ${pwdCardHTML}
       ${st.last_error && !hasRowErr ? `<div class="panel-err">${esc(st.last_error)}</div>` : ''}
       <section class="list">
         ${connRowsHTML}
@@ -3399,19 +3424,10 @@ function renderPanel(force = false) {
             <code id="panelCopyAddr" title="${esc(t('点击复制'))}" style="cursor:pointer">${esc(listenAddr)}</code>
           </span>
         </div>
-        ${
-          canPwd
-            ? `<div class="panel-kv">
-                <span class="k">${esc(t('密码状态'))}</span>
-                <button type="button" class="panel-kv-btn" id="panelPwdQuickLink" style="color:${fresh.isToday ? 'var(--green)' : 'var(--amber)'}" ${state.busy ? 'disabled' : ''}>${esc(fresh.label)}</button>
-              </div>`
-            : ''
-        }
       </section>
     `;
   } else if (state.panelTab === 'usage') {
     bodyHTML = `
-      ${pwdCardHTML}
       <div class="panel-subbar">
         <div class="panel-subbar-left">
           <i class="gw-dot sm ${esc(st.state)}" aria-hidden="true"></i>
@@ -3463,7 +3479,6 @@ function renderPanel(force = false) {
     `;
   } else {
     bodyHTML = `
-      ${pwdCardHTML}
       <div class="panel-subbar">
         <div class="panel-subbar-left">
           <i class="gw-dot sm ${esc(st.state)}" aria-hidden="true"></i>
@@ -3494,7 +3509,6 @@ function renderPanel(force = false) {
     <div class="panel-head">
       <div class="panel-brand">${ICONS.vaneLogo}<span>Vane</span></div>
       <div class="panel-head-acts">
-        <button type="button" class="icon${state.panelShowPwd ? ' on' : ''}" id="panelPwdToggle" title="${esc(t('快速更新今日密码'))}" ${!canPwd || state.busy ? 'disabled' : ''}>${ICONS.key}</button>
         <button type="button" class="icon" id="panelCopyCmd" title="${esc(t('复制终端代理命令'))}">${ICONS.terminal}</button>
         <button type="button" class="icon" id="panelOpenMain" title="${esc(t('打开控制台'))}" aria-label="${esc(t('打开控制台'))}">${ICONS.openExt}</button>
       </div>
@@ -3526,12 +3540,6 @@ function renderPanel(force = false) {
   if (bodyEl && prevBodyScroll > 0) bodyEl.scrollTop = prevBodyScroll;
 
   // Header actions
-  root.querySelector('#panelPwdToggle')?.addEventListener('click', () => {
-    state.panelShowPwd = !state.panelShowPwd;
-    if (state.panelShowPwd) state.panelPwdVal = '';
-    renderPanel(true);
-    if (state.panelShowPwd) document.getElementById('panelPwdInput')?.focus();
-  });
   root.querySelector('#panelCopyCmd')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const cmd = buildTerminalProxyCommand(listenAddr, state.meta.os);
@@ -3559,6 +3567,10 @@ function renderPanel(force = false) {
       const nextTab = btn.dataset.panelTab;
       if (nextTab === state.panelTab) return;
       state.panelTab = nextTab;
+      if (nextTab !== 'connection') {
+        state.panelPwdProfileID = '';
+        state.panelPwdVal = '';
+      }
       renderPanel(true);
       const b = root.querySelector('#panelBody');
       if (b) b.scrollTop = 0;
@@ -3572,7 +3584,7 @@ function renderPanel(force = false) {
   });
 
   // Inline quick password card bindings
-  if (state.panelShowPwd) {
+  if (pwdTarget) {
     const inp = root.querySelector('#panelPwdInput');
     if (pwdFocused && inp) { inp.focus(); inp.setSelectionRange(selStart, selStart); }
     inp?.addEventListener('input', (e) => {
@@ -3585,14 +3597,23 @@ function renderPanel(force = false) {
     });
     const submitInline = async (reconnect) => {
       if (!state.panelPwdVal) return;
-      const ok = await updatePassword(state.config.active_profile_id, state.panelPwdVal, reconnect);
+      const ok = await updatePassword(pwdTarget.id, state.panelPwdVal, reconnect);
       if (ok) {
         state.panelPwdVal = '';
-        state.panelShowPwd = false;
+        state.panelPwdProfileID = '';
         renderPanel(true);
       }
     };
-    inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitInline(true); });
+    inp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        submitInline(isProfileLive(pwdTarget.id));
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        state.panelPwdProfileID = '';
+        state.panelPwdVal = '';
+        renderPanel(true);
+      }
+    });
     root.querySelector('#panelPwdPaste')?.addEventListener('click', async () => {
       const txt = (await pasteText()).replace(/[\r\n]+/g, '');
       if (txt) {
@@ -3609,7 +3630,7 @@ function renderPanel(force = false) {
     root.querySelector('#panelPwdSaveOnly')?.addEventListener('click', () => submitInline(false));
     root.querySelector('#panelPwdSaveConn')?.addEventListener('click', () => submitInline(true));
     root.querySelector('#panelPwdCancel')?.addEventListener('click', () => {
-      state.panelShowPwd = false;
+      state.panelPwdProfileID = '';
       state.panelPwdVal = '';
       renderPanel(true);
     });
@@ -3618,6 +3639,20 @@ function renderPanel(force = false) {
   // Connection tab bindings
   root.querySelectorAll('.panel-conn-row[data-pid]').forEach((row) => {
     const pid = row.dataset.pid;
+    row.querySelector('[data-act="pwd"]')?.addEventListener('click', () => {
+      if (state.panelPwdProfileID === pid) {
+        state.panelPwdProfileID = '';
+        state.panelPwdVal = '';
+      } else {
+        state.panelPwdProfileID = pid;
+        state.panelPwdVal = '';
+        state.panelPwdPlain = false;
+      }
+      renderPanel(true);
+      if (state.panelPwdProfileID === pid) {
+        document.getElementById('panelPwdInput')?.focus();
+      }
+    });
     row.querySelector('[data-act="switch"]')?.addEventListener('click', () => {
       const on = isProfileLive(pid);
       setProfileConnected(pid, !on);
@@ -3647,12 +3682,6 @@ function renderPanel(force = false) {
   });
   root.querySelector('#panelCopyAddr')?.addEventListener('click', async () => {
     if (await copyText(listenAddr)) showToast(t('已复制 {addr}', { addr: listenAddr }), 'ok');
-  });
-  root.querySelector('#panelPwdQuickLink')?.addEventListener('click', () => {
-    state.panelShowPwd = !state.panelShowPwd;
-    if (state.panelShowPwd) state.panelPwdVal = '';
-    renderPanel(true);
-    if (state.panelShowPwd) document.getElementById('panelPwdInput')?.focus();
   });
 
   // Usage tab bindings
@@ -3705,41 +3734,19 @@ function openQuickPasswordModal(initialProfileID) {
   const renderBody = (dlg) => {
     const target = profiles.find((p) => p.id === selectedID) || activeProfile();
     const isAct = !target || target.id === state.config.active_profile_id;
-    const fresh = passwordFreshness(target?.password_updated_at);
+    const targetName = String(target?.name || '').trim();
+    const title = targetName
+      ? t('更新 {name} 密码', { name: targetName })
+      : t('更新 VPN 密码');
 
     dlg.innerHTML = `
-      <div class="ehead">
-        <div>
-          <h2>快速更新 VPN 密码</h2>
-          <p>适用于每日轮换 / 动态口令，保存后可实时刷新连接</p>
-        </div>
+      <div class="ehead qp-head">
+        <h2 title="${esc(title)}">${esc(title)}</h2>
         <button type="button" class="icon" id="qpClose">${ICONS.close}</button>
       </div>
-      <div class="ebody">
-        <div class="list" style="padding:11px 13px;display:flex;flex-direction:column;gap:8px">
-          ${
-            profiles.length > 1
-              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-                  <span style="font-size:12px;color:var(--muted)">目标配置</span>
-                  <button type="button" class="pick-btn" id="qpProfPick" style="min-width:200px">
-                    <span>${esc(target?.name || '')}${isAct ? '（当前启用）' : ''}</span>${ICONS.chevDown}
-                  </button>
-                </div>`
-              : ''
-          }
-          <div style="display:flex;align-items:center;gap:8px">
-            <b style="font-size:13px">${esc(target?.name || '')}</b>
-            ${isAct ? '<span class="badge green">当前启用</span>' : ''}
-            <span style="margin-left:auto;font-size:11px;color:${fresh.isToday ? 'var(--green)' : 'var(--amber)'}">${esc(fresh.label)}</span>
-          </div>
-          <div class="mono" style="font-size:11.5px;color:var(--muted)">
-            ${esc(target?.server || '未填服务器')}${target?.username ? ` · ${esc(target.username)}` : ''}
-          </div>
-        </div>
-
-        <div style="display:flex;flex-direction:column;gap:7px">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <span style="font-size:12px;font-weight:500;color:var(--fg-2)">新密码</span>
+      <div class="ebody qp-body">
+        <div class="qp-field">
+          <div class="qp-tools">
             <button type="button" class="text sm" id="qpPaste">${ICONS.clipboard}<span>从剪贴板粘贴</span></button>
           </div>
           <div class="form-inline">
@@ -3764,6 +3771,11 @@ function openQuickPasswordModal(initialProfileID) {
       </div>
     `;
 
+    const clearErr = () => {
+      const errEl = dlg.querySelector('#qpErr');
+      if (errEl) errEl.textContent = '';
+    };
+
     const submit = async () => {
       const val = document.getElementById('qpInput')?.value || '';
       if (!val) {
@@ -3777,17 +3789,11 @@ function openQuickPasswordModal(initialProfileID) {
     dlg.querySelector('#qpClose')?.addEventListener('click', closeModal);
     dlg.querySelector('#qpCancel')?.addEventListener('click', closeModal);
     dlg.querySelector('#qpSubmit')?.addEventListener('click', submit);
-    dlg.querySelector('#qpProfPick')?.addEventListener('click', (e) => {
-      const opts = profiles.map((p) => ({
-        value: p.id,
-        label: p.id === state.config.active_profile_id ? `${p.name}（当前启用）` : p.name,
-      }));
-      openMenu(e.currentTarget, opts, selectedID, (v) => { selectedID = v; renderBody(dlg); });
-    });
     dlg.querySelector('#qpPaste')?.addEventListener('click', async () => {
       const txt = (await pasteText()).replace(/[\r\n]+/g, '');
       if (txt) {
         pwdVal = txt;
+        clearErr();
         const el = dlg.querySelector('#qpInput');
         if (el) { el.value = txt; el.focus(); }
       }
@@ -3803,7 +3809,10 @@ function openQuickPasswordModal(initialProfileID) {
       renderBody(dlg);
     });
     const inp = dlg.querySelector('#qpInput');
-    inp?.addEventListener('input', (e) => { pwdVal = e.target.value; });
+    inp?.addEventListener('input', (e) => {
+      pwdVal = e.target.value;
+      clearErr();
+    });
     inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     inp?.focus();
   };
