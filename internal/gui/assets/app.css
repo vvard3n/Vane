@@ -1395,6 +1395,7 @@ body.panel .status { bottom: 48px; font-size: 12px; padding: 5px 11px; }
 .detail-field {
   display: flex; flex-direction: column; gap: 5px; min-width: 0;
 }
+.detail-field .segs { align-self: flex-start; }
 .detail-field .field-in { height: 30px; padding: 0 10px; }
 .detail-field .pick-btn { height: 30px; width: 100%; }
 .detail-hint {

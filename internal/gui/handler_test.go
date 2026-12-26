@@ -620,6 +620,7 @@ func TestConnectionListAndDetailCardAssets(t *testing.T) {
 		".dialog.profile-dialog",
 		".profile-head",
 		".detail-form",
+		".detail-field .segs { align-self: flex-start; }",
 		".profile-foot",
 	} {
 		if !strings.Contains(appCSS, want) {
