@@ -15,13 +15,16 @@ const (
 	kindSuffix
 	kindKeyword
 	kindCIDR
+	kindRuleSet
 )
 
 type entry struct {
-	kind   ruleKind
-	value  string
-	prefix netip.Prefix
-	policy string
+	kind    ruleKind
+	value   string
+	label   string
+	prefix  netip.Prefix
+	ruleSet *RuleSet
+	policy  string
 }
 
 // Result describes a matched rule and its configured target policy (profile ID, or "" for default).
@@ -39,6 +42,11 @@ type Matcher struct {
 // Compile compiles enabled rules into an immutable ordered Matcher.
 // Invalid rules are returned as warnings rather than fatal errors so one typo doesn't break everything.
 func Compile(list []config.Rule) (*Matcher, []string) {
+	return CompileWithSets(list, nil)
+}
+
+// CompileWithSets compiles enabled rules using the provided pre-loaded rule-sets for RULE-SET entries.
+func CompileWithSets(list []config.Rule, sets map[string]*RuleSet) (*Matcher, []string) {
 	m := &Matcher{}
 	var warnings []string
 
@@ -94,6 +102,27 @@ func Compile(list []config.Rule) (*Matcher, []string) {
 				prefix: pfx.Masked(),
 				policy: policy,
 			})
+		case "RULE-SET":
+			validated, err := ValidateRuleSetURL(val)
+			if err != nil {
+				warnings = append(warnings, err.Error())
+				continue
+			}
+			rs := sets[validated]
+			if rs == nil {
+				warnings = append(warnings, fmt.Sprintf("rule-set %q not loaded yet", validated))
+				continue
+			}
+			if rs.RuleCount == 0 {
+				continue
+			}
+			m.entries = append(m.entries, entry{
+				kind:    kindRuleSet,
+				value:   validated,
+				label:   RuleSetLabel(validated, r.Comment),
+				ruleSet: rs,
+				policy:  policy,
+			})
 		default:
 			warnings = append(warnings, fmt.Sprintf("unknown rule type %q for value %q", typ, val))
 		}
@@ -111,12 +140,19 @@ func (m *Matcher) Match(host string) (Result, bool) {
 		return Result{}, false
 	}
 
-	// Check IP literal against CIDR entries only, preserving rule order.
+	// Check IP literal against CIDR and RULE-SET entries only, preserving rule order.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
 		for _, e := range m.entries {
-			if e.kind == kindCIDR && e.prefix.Contains(addr) {
-				return Result{Rule: "IP-CIDR:" + e.prefix.String(), Policy: e.policy}, true
+			switch e.kind {
+			case kindCIDR:
+				if e.prefix.Contains(addr) {
+					return Result{Rule: "IP-CIDR:" + e.prefix.String(), Policy: e.policy}, true
+				}
+			case kindRuleSet:
+				if sub, ok := e.ruleSet.MatchIP(addr); ok {
+					return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy}, true
+				}
 			}
 		}
 		return Result{}, false
@@ -136,6 +172,10 @@ func (m *Matcher) Match(host string) (Result, bool) {
 		case kindKeyword:
 			if strings.Contains(d, e.value) {
 				return Result{Rule: "DOMAIN-KEYWORD:" + e.value, Policy: e.policy}, true
+			}
+		case kindRuleSet:
+			if sub, ok := e.ruleSet.MatchHost(d); ok {
+				return Result{Rule: fmt.Sprintf("RULE-SET:%s (%s)", e.label, sub), Policy: e.policy}, true
 			}
 		}
 	}

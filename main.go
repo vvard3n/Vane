@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"vane/internal/config"
 	"vane/internal/gui"
@@ -63,6 +64,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer mgr.Shutdown()
+	mgr.StartRuleSetAutoRefresh(6 * time.Hour)
 
 	if autoConnect {
 		if err := mgr.Connect(); err != nil {

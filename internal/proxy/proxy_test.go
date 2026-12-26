@@ -19,7 +19,7 @@ type fakeRouter struct {
 
 func (f *fakeRouter) Decide(host string) RouteDecision {
 	if f.vpnHosts[host] {
-		return RouteDecision{UseVPN: true, Reason: "test-vpn"}
+		return RouteDecision{UseVPN: true, Via: "Corp-VPN", Reason: "test-vpn"}
 	}
 	return RouteDecision{UseVPN: false, Reason: "test-direct"}
 }
@@ -133,5 +133,15 @@ func TestMixedProxyHTTPAndSOCKS5Routing(t *testing.T) {
 	stats := srv.Stats()
 	if stats.VPNConns != 2 || stats.DirectConns != 1 {
 		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	byHost := make(map[string]DomainStat, len(stats.TopDomains))
+	for _, ds := range stats.TopDomains {
+		byHost[ds.Host] = ds
+	}
+	if ds, ok := byHost["corp.internal"]; !ok || ds.Route != "VPN" || ds.Via != "Corp-VPN" {
+		t.Fatalf("expected corp.internal Via=Corp-VPN, got %+v (ok=%v)", ds, ok)
+	}
+	if ds, ok := byHost["public.test"]; !ok || ds.Route != "DIRECT" || ds.Via != "" {
+		t.Fatalf("expected public.test DIRECT with empty Via, got %+v (ok=%v)", ds, ok)
 	}
 }

@@ -70,6 +70,7 @@ type RecentRequest struct {
 type DomainStat struct {
 	Host      string `json:"host"`
 	Route     string `json:"route"`
+	Via       string `json:"via,omitempty"`
 	Hits      uint64 `json:"hits"`
 	BytesUp   uint64 `json:"bytes_up"`
 	BytesDown uint64 `json:"bytes_down"`
@@ -242,10 +243,11 @@ func (s *Server) recordRequest(host, port, route, via, reason, status string) *R
 	}
 	ds, ok := s.domains[host]
 	if !ok {
-		ds = &DomainStat{Host: host, Route: route}
+		ds = &DomainStat{Host: host, Route: route, Via: via}
 		s.domains[host] = ds
 	}
 	ds.Route = route
+	ds.Via = via
 	ds.Hits++
 	return req
 }

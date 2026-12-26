@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -68,14 +71,17 @@ type LogEntry struct {
 
 // ConnectionStatus describes the live state of a single configured VPN profile.
 type ConnectionStatus struct {
-	ProfileID   string `json:"profile_id"`
-	Name        string `json:"name"`
-	Protocol    string `json:"protocol"`
-	Server      string `json:"server"`
-	State       string `json:"state"`
-	LastError   string `json:"last_error,omitempty"`
-	LocalIP     string `json:"local_ip,omitempty"`
-	ConnectedAt string `json:"connected_at,omitempty"`
+	ProfileID         string   `json:"profile_id"`
+	Name              string   `json:"name"`
+	Protocol          string   `json:"protocol"`
+	Server            string   `json:"server"`
+	State             string   `json:"state"`
+	LastError         string   `json:"last_error,omitempty"`
+	LocalIP           string   `json:"local_ip,omitempty"`
+	TunnelDNS         []string `json:"tunnel_dns,omitempty"`
+	CipherSuite       string   `json:"cipher_suite,omitempty"`
+	OutboundInterface string   `json:"outbound_interface,omitempty"`
+	ConnectedAt       string   `json:"connected_at,omitempty"`
 }
 
 // StatusSnapshot describes the live tunnel & proxy state.
@@ -218,12 +224,17 @@ type Manager struct {
 	mu           sync.RWMutex
 	cfg          config.Config
 	matcher      *rules.Matcher
+	ruleSets     *rules.RuleSetStore
 	sessions     map[string]*session
 	nextGen      uint64
 	proxySrv     *proxy.Server
 	sysProxy     *sysproxy.Controller
 	sysProxyOpMu sync.Mutex
 	driverLookup func(protocol string) (Driver, bool)
+
+	bgMu     sync.Mutex
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
 }
 
 func NewManager(configPath string, cfg config.Config) (*Manager, error) {
@@ -240,12 +251,101 @@ func NewManager(configPath string, cfg config.Config) (*Manager, error) {
 		sysProxy:     sysproxy.NewDefaultController(logger),
 		driverLookup: LookupDriver,
 	}
+	cacheDir := filepath.Join(filepath.Dir(configPath), "rulesets")
+	m.ruleSets = rules.NewRuleSetStore(cacheDir, m.newRuleSetHTTPClient())
+	m.ruleSets.LoadFromDisk(collectRuleSetURLs(cfg.Rules, false))
 	m.recompileRulesLocked()
 	m.proxySrv = proxy.NewServer(m, logger)
 	if err := m.proxySrv.Start(cfg.ListenAddr); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+func (m *Manager) newRuleSetHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		pu, err := http.ProxyFromEnvironment(req)
+		if err != nil || pu == nil {
+			return pu, err
+		}
+		if m.isOwnProxyURL(pu) {
+			return nil, nil
+		}
+		return pu, nil
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+func (m *Manager) isOwnProxyURL(pu *url.URL) bool {
+	if pu == nil {
+		return false
+	}
+	host := strings.ToLower(strings.Trim(pu.Hostname(), "[]"))
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return false
+	}
+	port := pu.Port()
+	if port == "" {
+		return false
+	}
+	m.mu.RLock()
+	cfgAddr := m.cfg.ListenAddr
+	srv := m.proxySrv
+	m.mu.RUnlock()
+	if _, p, err := net.SplitHostPort(cfgAddr); err == nil && p == port {
+		return true
+	}
+	if srv != nil {
+		if _, p, err := net.SplitHostPort(srv.Stats().ListenAddr); err == nil && p == port {
+			return true
+		}
+	}
+	return false
+}
+
+// SetRuleSetHTTPClient overrides the HTTP client used to fetch remote RULE-SET lists.
+func (m *Manager) SetRuleSetHTTPClient(c *http.Client) {
+	if c == nil {
+		c = m.newRuleSetHTTPClient()
+	}
+	m.ruleSets.SetHTTPClient(c)
+}
+
+func collectRuleSetURLs(list []config.Rule, enabledOnly bool) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, r := range list {
+		if enabledOnly && !r.Enabled {
+			continue
+		}
+		if strings.ToUpper(strings.TrimSpace(r.Type)) != "RULE-SET" {
+			continue
+		}
+		u := strings.TrimSpace(r.Value)
+		if u == "" {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	return out
 }
 
 func (m *Manager) Logger() *slog.Logger  { return m.logger }
@@ -270,6 +370,8 @@ func (m *Manager) UpdateConfig(next config.Config) error {
 	if err := config.Save(m.configPath, next); err != nil {
 		return err
 	}
+
+	m.ruleSets.LoadFromDisk(collectRuleSetURLs(next.Rules, false))
 
 	m.mu.Lock()
 	oldListen := m.cfg.ListenAddr
@@ -358,11 +460,107 @@ func (m *Manager) UpdatePassword(profileID, password string, reconnect bool) err
 }
 
 func (m *Manager) recompileRulesLocked() {
-	matcher, warns := rules.Compile(m.cfg.Rules)
+	var sets map[string]*rules.RuleSet
+	if m.ruleSets != nil {
+		sets = m.ruleSets.Snapshot()
+	}
+	matcher, warns := rules.CompileWithSets(m.cfg.Rules, sets)
 	m.matcher = matcher
 	for _, w := range warns {
 		m.logger.Warn("rule warning", "detail", w)
 	}
+}
+
+// RuleSetStatuses returns fetch/cache status for all RULE-SET entries in the current config.
+func (m *Manager) RuleSetStatuses() map[string]rules.RuleSetStatus {
+	m.mu.RLock()
+	urls := collectRuleSetURLs(m.cfg.Rules, false)
+	m.mu.RUnlock()
+	return m.ruleSets.Statuses(urls)
+}
+
+// RefreshRuleSets refreshes either a specific configured RULE-SET URL or all enabled RULE-SET URLs.
+// When targetURL is non-empty, it must match a URL present in the current config (prevents arbitrary SSRF).
+func (m *Manager) RefreshRuleSets(ctx context.Context, targetURL string, force bool) (map[string]rules.RuleSetStatus, map[string]string, error) {
+	target := strings.TrimSpace(targetURL)
+
+	m.mu.RLock()
+	allURLs := collectRuleSetURLs(m.cfg.Rules, false)
+	enabledURLs := collectRuleSetURLs(m.cfg.Rules, true)
+	m.mu.RUnlock()
+
+	var targets []string
+	if target != "" {
+		allowed := false
+		for _, u := range allURLs {
+			if u == target {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, nil, fmt.Errorf("rule-set URL %q is not in current configuration", target)
+		}
+		targets = []string{target}
+	} else {
+		if force {
+			targets = enabledURLs
+		} else {
+			targets = m.ruleSets.NeedsRefresh(enabledURLs, 6*time.Hour)
+		}
+	}
+
+	errMap := make(map[string]string)
+	if len(targets) > 0 {
+		errs := m.ruleSets.Refresh(ctx, targets, force)
+		for u, err := range errs {
+			if err != nil {
+				errMap[u] = err.Error()
+				m.logger.Warn("rule-set refresh failed", "url", u, "err", err)
+			}
+		}
+		m.mu.Lock()
+		m.recompileRulesLocked()
+		m.mu.Unlock()
+		if len(errs) < len(targets) {
+			m.logger.Info("rule-sets refreshed", "updated", len(targets)-len(errs), "failed", len(errs))
+		}
+	}
+
+	return m.ruleSets.Statuses(allURLs), errMap, nil
+}
+
+// StartRuleSetAutoRefresh launches a single cancellable background loop that refreshes
+// missing or stale enabled RULE-SET entries immediately and then on interval.
+func (m *Manager) StartRuleSetAutoRefresh(interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	m.bgMu.Lock()
+	if m.bgCancel != nil {
+		m.bgMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.bgCancel = cancel
+	m.bgWG.Add(1)
+	m.bgMu.Unlock()
+
+	go func() {
+		defer m.bgWG.Done()
+		_, _, _ = m.RefreshRuleSets(ctx, "", false)
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _, _ = m.RefreshRuleSets(ctx, "", false)
+			}
+		}
+	}()
 }
 
 // ConnectProfile starts connecting the specified VPN profile asynchronously.
@@ -657,8 +855,17 @@ func (m *Manager) ResetStats() {
 	m.proxySrv.ResetStats()
 }
 
-// Shutdown cleanly stops all tunnels, restores system proxy, and stops the proxy server.
+// Shutdown cleanly stops background refreshes, all tunnels, restores system proxy, and stops the proxy server.
 func (m *Manager) Shutdown() {
+	m.bgMu.Lock()
+	cancel := m.bgCancel
+	m.bgCancel = nil
+	m.bgMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.bgWG.Wait()
+
 	m.Disconnect()
 	m.syncSystemProxy()
 	m.proxySrv.Stop()
@@ -733,11 +940,12 @@ func (m *Manager) Status() StatusSnapshot {
 	for _, p := range profiles {
 		s := m.sessions[p.ID]
 		cs := ConnectionStatus{
-			ProfileID: p.ID,
-			Name:      p.Name,
-			Protocol:  p.Protocol,
-			Server:    p.Server,
-			State:     StateDisconnected,
+			ProfileID:         p.ID,
+			Name:              p.Name,
+			Protocol:          p.Protocol,
+			Server:            p.Server,
+			State:             StateDisconnected,
+			OutboundInterface: p.OutboundInterface,
 		}
 		var snap sessSnap
 		snap.id = p.ID
@@ -849,6 +1057,13 @@ func (m *Manager) Status() StatusSnapshot {
 			}
 			if info.Protocol != "" {
 				st.Connections[i].Protocol = info.Protocol
+			}
+			st.Connections[i].CipherSuite = info.CipherSuite
+			for _, d := range info.DNS {
+				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
+			}
+			for _, d := range info.DNS6 {
+				st.Connections[i].TunnelDNS = append(st.Connections[i].TunnelDNS, d.String())
 			}
 		}
 	}

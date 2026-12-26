@@ -48,7 +48,7 @@ const (
 )
 
 // Rule represents a single split-tunneling rule.
-// Supported types: DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD, IP-CIDR.
+// Supported types: DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD, IP-CIDR, IP-CIDR6, RULE-SET.
 type Rule struct {
 	Type    string `json:"type"`
 	Value   string `json:"value"`
@@ -410,6 +410,9 @@ func (c *Config) Normalize() {
 		c.ActiveProfileID = c.Profiles[0].ID
 	}
 	for i := range c.Rules {
+		c.Rules[i].Type = strings.ToUpper(strings.TrimSpace(c.Rules[i].Type))
+		c.Rules[i].Value = strings.TrimSpace(c.Rules[i].Value)
+		c.Rules[i].Comment = strings.TrimSpace(c.Rules[i].Comment)
 		pol := strings.TrimSpace(c.Rules[i].Policy)
 		if pol != "" && c.FindProfileIndex(pol) < 0 {
 			pol = ""

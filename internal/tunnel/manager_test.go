@@ -4,8 +4,11 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -370,20 +373,22 @@ func TestManagerMultiSessionRouting(t *testing.T) {
 	cfg.RoutingMode = config.RoutingModeSplitRules
 	cfg.Profiles = []config.VPNProfile{
 		{
-			ID:       "prof-a",
-			Name:     "Corp-A",
-			Protocol: config.ProtocolIKEv2,
-			Server:   "a.example.com",
-			AuthMode: config.AuthModeEAP,
-			Username: "alice",
-			Password: "pw",
+			ID:                "prof-a",
+			Name:              "Corp-A",
+			Protocol:          config.ProtocolIKEv2,
+			Server:            "a.example.com",
+			AuthMode:          config.AuthModeEAP,
+			Username:          "alice",
+			Password:          "pw",
+			OutboundInterface: "en0",
 		},
 		{
-			ID:       "prof-b",
-			Name:     "Corp-B",
-			Protocol: config.ProtocolAnyConnect,
-			Server:   "b.example.com:443",
-			Cookie:   "tok-b",
+			ID:                "prof-b",
+			Name:              "Corp-B",
+			Protocol:          config.ProtocolAnyConnect,
+			Server:            "b.example.com:443",
+			Cookie:            "tok-b",
+			OutboundInterface: "en7",
 		},
 	}
 	cfg.ActiveProfileID = "prof-a"
@@ -443,6 +448,13 @@ func TestManagerMultiSessionRouting(t *testing.T) {
 	st := mgr.Status()
 	if len(st.Connections) != 2 || st.Connections[0].LocalIP != "10.1.0.2" || st.Connections[1].LocalIP != "10.2.0.2" {
 		t.Fatalf("unexpected Connections status: %+v", st.Connections)
+	}
+	c0, c1 := st.Connections[0], st.Connections[1]
+	if c0.CipherSuite != "stub-A" || len(c0.TunnelDNS) != 1 || c0.TunnelDNS[0] != "10.0.0.1" || c0.OutboundInterface != "en0" || c0.ConnectedAt == "" {
+		t.Fatalf("unexpected connection[0] details: %+v", c0)
+	}
+	if c1.CipherSuite != "stub-B" || len(c1.TunnelDNS) != 1 || c1.TunnelDNS[0] != "10.0.0.1" || c1.OutboundInterface != "en7" || c1.ConnectedAt == "" {
+		t.Fatalf("unexpected connection[1] details: %+v", c1)
 	}
 
 	// Routing decisions target distinct profiles.
@@ -538,5 +550,79 @@ func TestManagerMultiSessionRouting(t *testing.T) {
 		if cs.ProfileID == "prof-a" && cs.State != StateDisconnected {
 			t.Fatalf("expected prof-a to remain disconnected on global Connect, got %q", cs.State)
 		}
+	}
+}
+
+func TestManagerRuleSetRoutingAndRefresh(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("DOMAIN-SUFFIX,tiger.internal\nIP-CIDR,10.88.0.0/16,no-resolve\n"))
+	}))
+	defer srv.Close()
+
+	rsURL := srv.URL + "/tiger.list"
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.RoutingMode = config.RoutingModeSplitRules
+	cfg.Profiles = []config.VPNProfile{
+		{ID: "prof-a", Name: "Default", Server: "a.example.com", AuthMode: config.AuthModeEAP, Username: "u", Password: "p"},
+		{ID: "prof-t", Name: "TigerVPN", Server: "t.example.com", AuthMode: config.AuthModeEAP, Username: "u", Password: "p"},
+	}
+	cfg.ActiveProfileID = "prof-a"
+	cfg.Rules = []config.Rule{
+		{Type: "RULE-SET", Value: rsURL, Policy: "prof-t", Comment: "Tiger Set", Enabled: true},
+	}
+
+	mgr, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	mgr.SetRuleSetHTTPClient(srv.Client())
+
+	// Non-configured URL must be rejected.
+	if _, _, err := mgr.RefreshRuleSets(context.Background(), "https://evil.example.com/list", true); err == nil {
+		t.Fatalf("expected unconfigured rule-set URL to be rejected")
+	}
+
+	// Refresh configured rule-set and verify routing + snippet.
+	statuses, errs, err := mgr.RefreshRuleSets(context.Background(), rsURL, true)
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("RefreshRuleSets failed: err=%v errs=%v", err, errs)
+	}
+	if statuses[rsURL].RuleCount != 2 {
+		t.Fatalf("expected 2 rules loaded, got %+v", statuses[rsURL])
+	}
+
+	dec := mgr.Decide("api.tiger.internal")
+	if !dec.UseVPN || dec.ProfileID != "prof-t" || dec.Via != "TigerVPN" || !strings.Contains(dec.Reason, "Tiger Set") {
+		t.Fatalf("unexpected Decide result for rule-set host: %+v", dec)
+	}
+	decIP := mgr.Decide("10.88.1.9")
+	if !decIP.UseVPN || decIP.ProfileID != "prof-t" {
+		t.Fatalf("unexpected Decide result for rule-set IP: %+v", decIP)
+	}
+	if mgr.Decide("public.example.com").UseVPN {
+		t.Fatalf("expected unmatched host direct in split_rules")
+	}
+
+	snip := mgr.ProxySnippet()
+	wantLine := "RULE-SET, " + rsURL + ", IKEv2-VPN"
+	if !strings.Contains(snip, wantLine) || strings.Contains(snip, wantLine+", no-resolve") {
+		t.Fatalf("unexpected ProxySnippet:\n%s", snip)
+	}
+
+	mgr.StartRuleSetAutoRefresh(time.Hour)
+	mgr.Shutdown()
+
+	// New manager on the same configPath loads cached rule-set from disk offline.
+	mgr2, err := NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager 2: %v", err)
+	}
+	defer mgr2.Shutdown()
+
+	dec2 := mgr2.Decide("api.tiger.internal")
+	if !dec2.UseVPN || dec2.ProfileID != "prof-t" {
+		t.Fatalf("expected offline disk cache to match immediately, got %+v", dec2)
 	}
 }

@@ -175,3 +175,67 @@ func TestControlAPI(t *testing.T) {
 		t.Fatalf("expected 400 disconnecting unknown profile, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRuleSetsAPI(t *testing.T) {
+	rsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("DOMAIN-SUFFIX,api-tiger.test\n"))
+	}))
+	defer rsSrv.Close()
+
+	rsURL := rsSrv.URL + "/tiger.list"
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Rules = []config.Rule{
+		{Type: "RULE-SET", Value: rsURL, Comment: "Tiger", Enabled: true},
+	}
+
+	mgr, err := tunnel.NewManager(cfgPath, cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Shutdown()
+	mgr.SetRuleSetHTTPClient(rsSrv.Client())
+
+	const tok = "tok-rs"
+	srv := NewServer(mgr, tok)
+
+	// Method check
+	req := httptest.NewRequest(http.MethodPost, "/api/rulesets", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST /api/rulesets, got %d", rec.Code)
+	}
+
+	// Non-whitelisted URL must return 400
+	req = httptest.NewRequest(http.MethodPost, "/api/rulesets/refresh", strings.NewReader(`{"url":"https://unconfigured.example.com/x.list","force":true}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unconfigured rule-set URL, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Valid refresh succeeds
+	req = httptest.NewRequest(http.MethodPost, "/api/rulesets/refresh", strings.NewReader(`{"url":"`+rsURL+`"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on refresh, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"rule_count":1`) {
+		t.Fatalf("expected rule_count:1 in response, got %s", rec.Body.String())
+	}
+
+	// GET /api/rulesets returns loaded status
+	req = httptest.NewRequest(http.MethodGet, "/api/rulesets", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), rsURL) {
+		t.Fatalf("unexpected GET /api/rulesets: %d %s", rec.Code, rec.Body.String())
+	}
+}

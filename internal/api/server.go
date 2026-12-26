@@ -39,6 +39,8 @@ func NewServer(mgr *tunnel.Manager, token string) *Server {
 	s.mux.HandleFunc("/api/logs/clear", s.auth(s.handleLogsClear))
 	s.mux.HandleFunc("/api/stats/reset", s.auth(s.handleStatsReset))
 	s.mux.HandleFunc("/api/proxy-config", s.auth(s.handleProxyConfig))
+	s.mux.HandleFunc("/api/rulesets", s.auth(s.handleRuleSets))
+	s.mux.HandleFunc("/api/rulesets/refresh", s.auth(s.handleRuleSetsRefresh))
 	return s
 }
 
@@ -256,6 +258,46 @@ func (s *Server) handleProxyConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"snippet": s.mgr.ProxySnippet(),
+	})
+}
+
+func (s *Server) handleRuleSets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rulesets": s.mgr.RuleSetStatuses(),
+	})
+}
+
+func (s *Server) handleRuleSetsRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		URL   string `json:"url"`
+		Force *bool  `json:"force"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+	}
+	force := true
+	if req.Force != nil {
+		force = *req.Force
+	}
+	statuses, errs, err := s.mgr.RefreshRuleSets(r.Context(), req.URL, force)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rulesets": statuses,
+		"errors":   errs,
 	})
 }
 
