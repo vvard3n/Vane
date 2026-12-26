@@ -160,7 +160,14 @@
    - 遮罩 `rgba(0, 0, 0, .28)` + `blur(8px)`（Windows WebView2 下关闭模糊防 GPU 卡顿）。
    - 弹窗圆角 `14px`、`background: var(--card)`，采用三段式固定结构：顶部 `.ehead`（`48px`，底分割线）+ 中部滚动 `.ebody` + 底部 `.bar`（`48px`，顶分割线，右对齐「取消 / 保存 / 主操作」）。
    - 输入框统一 `border: 1px solid var(--line); border-radius: 7px; background: var(--card); height: 28px–30px;`，focus 时描边切换为 `--accent`。
-8. **状态浮条（`.status`）**：
+8. **列表详情行与详情卡片浮层（`.row.conn-row` + `.modal.detail-modal` + `.dialog.profile-dialog`）**：
+   - **列表详情行**：行尾保持克制，仅保留必要高频入口（如改密码钥匙按钮）、主开关（`.lib-switch`）与右侧引导箭头（`.row-chev`）；低频管理操作（编辑/复制/移除）收拢进详情卡片，避免行尾图标堆砌。整行空白处支持点击（及键盘 `Enter` / `Space`）进入详情卡片，拖拽选中文本时不误触发跳转。
+   - **详情卡片浮层**：使用 `.modal.detail-modal` 从顶栏下方开始覆盖（`top: var(--top-h)`），使窗口红绿灯、品牌与三级面包屑（如 `隧道与分流 / 连接 / <名称>`）完整露在模糊遮罩上方。
+   - **详情卡片三段式结构**：
+     - 顶栏 `.ehead.profile-head`：左侧 `< 返回` 按钮 + 状态图标（`.ic-tile.sm`）+ 配置名称/协议副标题；右侧状态简讯（已连接 IP / 连接中 / 连接失败 / 服务器）+ 连接开关（`.lib-switch`）。
+     - 主体 `.ebody.profile-body`：错误横幅（`.profile-err-banner`，如有）+ 左标签右控件表单（`.detail-form`），组间使用 1px `.detail-sep` 分割线；后台状态轮询仅局部刷新顶栏状态与错误提示，不重建表单节点以免打断输入。
+     - 底栏 `.ebar.profile-foot`：左下角放置静谧操作「移除 / 复制」（`.ebar-left`），右下角放置「关闭」与主按钮「保存」（`.ebar-right`）。
+9. **状态浮条（`.status`）**：
    - 主窗口底部居中浮出胶囊（`border-radius: 999px`），成功用 `--green`、告警用 `--amber`、错误用 `--red`，带 `color-mix(in srgb, currentColor 16%, var(--card))` 柔和底色与 1px 同色细边；普通提示不拦截鼠标点击（`pointer-events: none`），错误提示保持可选中复制。
 
 ---
