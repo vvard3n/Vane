@@ -16,7 +16,7 @@ VER="${RAW_VER#v}"
 VER="${VER#V}"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-REPO_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
+REPO_ROOT="${RELEASE_NOTES_REPO_ROOT:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)}"
 CHANGELOG_FILE="${2:-${REPO_ROOT}/CHANGELOG.md}"
 
 extract_from_changelog() {

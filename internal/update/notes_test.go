@@ -236,16 +236,56 @@ func TestReleaseNotesScriptExtractionAndFallback(t *testing.T) {
 	}
 
 	// 3. Fallback to git history when version is absent from CHANGELOG.md.
-	emptyCL := filepath.Join(tmpDir, "EMPTY.md")
-	if err := os.WriteFile(emptyCL, []byte("# v0.0.1\n## 新功能\n- old\n"), 0o600); err != nil {
-		t.Fatalf("write empty changelog: %v", err)
-	}
-	fbOut, err := exec.Command(shPath, script, "v1.2.0", emptyCL).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git fallback failed: %v\n%s", err, fbOut)
-	}
-	fb := strings.TrimSpace(string(fbOut))
-	if !strings.Contains(fb, "## 新功能") || !strings.Contains(fb, "## 错误修复") || strings.Contains(fb, "bump version") {
-		t.Fatalf("unexpected git fallback output:\n%s", fb)
+	// Use an isolated temporary git repository so this test works even in shallow CI clones (--depth=1).
+	if gitPath, gerr := exec.LookPath("git"); gerr == nil {
+		repoDir := filepath.Join(tmpDir, "repo")
+		if err := os.MkdirAll(repoDir, 0o755); err != nil {
+			t.Fatalf("mkdir temp repo: %v", err)
+		}
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command(gitPath, args...)
+			cmd.Dir = repoDir
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Vane Test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=Vane Test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_CONFIG_GLOBAL=/dev/null",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init")
+		runGit("commit", "--allow-empty", "-m", "feat(tunnel): initial release")
+		runGit("tag", "v1.1.0")
+		runGit("commit", "--allow-empty", "-m", "feat(gui): add account masking toggle")
+		runGit("commit", "--allow-empty", "-m", "fix(gui): fix dark switch contrast")
+		runGit("commit", "--allow-empty", "-m", "chore(release): bump version to 1.2.0")
+		runGit("tag", "v1.2.0")
+
+		emptyCL := filepath.Join(tmpDir, "EMPTY.md")
+		if err := os.WriteFile(emptyCL, []byte("# v0.0.1\n## 新功能\n- old\n"), 0o600); err != nil {
+			t.Fatalf("write empty changelog: %v", err)
+		}
+		fbCmd := exec.Command(shPath, script, "v1.2.0", emptyCL)
+		fbCmd.Env = append(os.Environ(), "RELEASE_NOTES_REPO_ROOT="+repoDir)
+		fbOut, err := fbCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git fallback failed: %v\n%s", err, fbOut)
+		}
+		fb := strings.TrimSpace(string(fbOut))
+		for _, want := range []string{"## 新功能", "### 界面", "- add account masking toggle", "## 错误修复", "- fix dark switch contrast"} {
+			if !strings.Contains(fb, want) {
+				t.Fatalf("git fallback missing %q in:\n%s", want, fb)
+			}
+		}
+		for _, forbidden := range []string{"bump version", "initial release"} {
+			if strings.Contains(fb, forbidden) {
+				t.Fatalf("git fallback should not contain %q in:\n%s", forbidden, fb)
+			}
+		}
 	}
 }
